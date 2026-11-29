@@ -81,10 +81,10 @@ class TestStrings:
             a, b = SPC(ca, da), SPC(cb, db)
             pa, pb = a.to_dense(), b.to_dense()
             prod = a * b
-            assert isinstance(prod, _core.PauliStringComplex) and prod == pa * pb
+            assert isinstance(prod, SPC) and prod == pa * pb     # fits the (relaxed) rule: stays sparse
             c = a.commutator(b)
             dc = pa.commutator(pb)
-            assert isinstance(c, _core.PauliStringComplex)
+            assert isinstance(c, SPC)
             if dc.x:
                 assert c == dc
             else:
@@ -106,7 +106,7 @@ class TestStrings:
         a = SPC(1.0, {0: "X", 3: "Y"})
         b = SPC(2.0, {3: "Z"})
         full = a.commutator(b)
-        assert a.targeted_commutator(b, SPC(full.naked())) == pytest.approx(complex(full.coeff))
+        assert a.targeted_commutator(b, full.naked()) == pytest.approx(complex(full.coeff))
         assert a.targeted_commutator(b, SPC(1.0, {0: "X"})) == 0
 
 
@@ -202,34 +202,33 @@ class TestHamiltonians:
 
 
 class TestMixed:
-    def test_sums_stay_sparse_products_do_not(self):
+    def test_sparse_operand_keeps_results_sparse(self):
         s = SQC([SPC(1.0, {0: "X", 500: "Z"})])
         d = _core.PauliStringSumComplex([_core.PauliStringComplex(1.0, {500: "X"})])
         p = _core.PauliStringComplex(2.0, {0: "Y"})
-        for r in (s + d, d + s, s + p, p - s):
+        for r in (s + d, d + s, s + p, p - s, s * d, d * s, s.commutator(d), d.commutator(s), s * p, p * s,
+                  s * s, s.commutator(s), s ** 2):
             assert isinstance(r, SQC)
-        for r in (s * d, d * s, s.commutator(d), d.commutator(s), s * p, p * s, s * s, s.commutator(s), s ** 2):
-            assert isinstance(r, _core.PauliStringSumComplex)
-        assert isinstance(SPC(1.0, {0: "X"}) * p, _core.PauliStringComplex)
-        assert isinstance(p.commutator(SPC(1.0, {0: "X"})), _core.PauliStringComplex)
-        assert isinstance(SPC(1.0, {0: "X"}) * SPC(1.0, {3: "Z"}), _core.PauliStringComplex)
+        assert isinstance(SPC(1.0, {0: "X"}) * p, SPC)
+        assert isinstance(p.commutator(SPC(1.0, {0: "X"})), SPC)
+        assert isinstance(SPC(1.0, {0: "X"}) * SPC(1.0, {3: "Z"}), SPC)
         assert_same(s * d, s.to_dense() * d)
 
     def test_symbolic_promotion(self):
         s = SQC([SPC(1.0, {0: "X"})])
         t = SQS([SPS(_core.Expression("a"), {0: "Z"})])
-        assert isinstance(s * t, _core.PauliStringSumSymbolic) and isinstance(t + s, SQS)
+        assert isinstance(s * t, SQS) and isinstance(t + s, SQS)
         assert isinstance(s * _core.Expression("b"), SQS)       # scaling keeps the sparse form
 
     def test_with_cycles_orbits_and_unweighted(self):
         s = SQC([SPC(1.0, {0: "X", 2: "Z"})])
         cycle = pe.PauliCycle(4, "XIII", 0.5)
         r = s * cycle
-        assert isinstance(r, _core.PauliStringSumComplex)
+        assert isinstance(r, SQC)   # a sparse operand keeps the result sparse
         assert_same(r, s.to_dense() * cycle.to_pauli_string_sum())
         assert isinstance(s + cycle, SQC)
         u = pe.PauliString("XIZ")
-        assert isinstance(s.commutator(u), _core.PauliStringSumComplex)
+        assert isinstance(s.commutator(u), SQC)
         assert s.inner_product(pe.PauliOrbit(4, 1, 0, 1)) == pytest.approx(
             s.to_dense().inner_product(pe.PauliOrbit(4, 1, 0, 1)))
 
@@ -348,12 +347,26 @@ class TestFactory:
         assert isinstance(pe.PauliStringSum([SPC(1.0, {0: "X"})]), _core.PauliStringSumComplex)
         assert_same(pe.PauliStringSum(chain), dense_qh(chain))
 
-    def test_every_term_must_be_light(self):
+    def test_mean_weight_decides(self):
         chain = [(1.0, {j: "Z", j + 1: "Z"}) for j in range(2000)]
-        heavy = (0.1, {q: "X" for q in range(0, 2000, 200)})              # weight 10 > 2001 / 256
-        assert isinstance(pe.PauliStringSum(chain + [heavy]), _core.PauliStringSumComplex)
-        light = (0.1, {q: "X" for q in range(0, 2000, 500)})              # weight 4 <= 2001 / 256
-        assert isinstance(pe.PauliStringSum(chain + [light]), SQC)
+        heavy = (0.1, {q: "X" for q in range(0, 2000, 4)})                # weight 500 > 2001 / 256
+        h = pe.PauliStringSum(chain + [heavy])                            # mean weight 2.25 <= 7.8
+        assert isinstance(h, SQC) and h.fits_sparse()
+        assert_same(h, dense_qh(chain + [heavy]))
+        heavier = [(0.1, {q: "X" for q in range(k, k + 20)}) for k in range(1000)]   # weight 20 each
+        assert isinstance(pe.PauliStringSum(chain + heavier), _core.PauliStringSumComplex)   # mean 8 > 7.8
+        assert isinstance(pe.PauliStringSum(chain + heavier[:900]), SQC)                 # mean 7.6
+
+    def test_result_checked_again_after_product(self):
+        # the factors fit on average, but only the heavy string survives the commutator
+        light = [(1.0, {j: "Z", j + 1: "Z"}) for j in range(0, 2000, 2)]
+        heavy = (1.0, {q: "X" for q in range(0, 2000, 4)})                # weight 500
+        a = pe.PauliStringSum(light + [heavy])
+        b = pe.PauliStringSum([(1.0, {1996: "Z"}), (1.0, {1000: "Z"})])
+        assert isinstance(a, SQC) and isinstance(b, SQC)
+        c = a.commutator(b)
+        assert isinstance(c, _core.PauliStringSumComplex) and len(c) == 2
+        assert_same(c, a.to_dense().commutator(b.to_dense()))
 
     def test_input_form_does_not_matter(self):
         chain = [(1.0, {j: "Z", j + 1: "Z"}) for j in range(2000)]
@@ -476,17 +489,13 @@ OPS = {
 @pytest.mark.parametrize("sparse", list(_sparse_operands()))
 @pytest.mark.parametrize("op", list(OPS))
 def test_sparse_with_every_operator(op, sparse, other):
-    """A sparse operand with any other operator, in both orders: the same operator as
-    the computation with bit vectors; sums stay sparse, products and commutators
-    come back with bit vectors."""
+    """A sparse operand with any other operator, in both orders: a sparse result (the
+    rule is relaxed here) with the same operator as the computation with bit vectors."""
     s, o = _sparse_operands()[sparse], _others()[other]
     f = OPS[op]
     for left, right, dense_left, dense_right in ((s, o, s.to_dense(), o), (o, s, o, s.to_dense())):
         got = f(left, right)
-        if op in ("+", "-"):
-            assert isinstance(got, (SPC, SPS, SQC, SQS)), (op, sparse, other)
-        else:
-            assert isinstance(got, DENSE), (op, sparse, other)
+        assert isinstance(got, (SPC, SPS, SQC, SQS)), (op, sparse, other)
         expected = f(dense_left, dense_right)
         assert _close(_as_complex_dict(got), _as_complex_dict(expected)), (op, sparse, other)
 
@@ -507,22 +516,87 @@ def test_sparse_inner_product_with_every_operator(sparse, other):
         assert value(got) == pytest.approx(value(expected), abs=1e-12)
 
 
-class TestDenseResults:
-    """Products and commutators of sparse operators come back with bit vectors;
-    sums leave the sparse form only next to a heavy operator with bit vectors."""
+def test_factory_check_in_cpp_matches_python():
+    """_terms_info (C++) reads every form of term as span_and_weight (Python) does
+    and gives the span and the mean weight."""
+    from pauliengine.pauli_string_sum import _term_span_and_weight
+    rng = random.Random(5)
+    forms = []
+    for _ in range(300):
+        n = rng.choice([3, 70, 900, 5000])
+        d = {q: rng.choice("XYZIi") for q in rng.sample(range(n), rng.randint(0, min(n, 5)))}
+        dense_text = "".join(d.get(q, "I") for q in range(max(d, default=-1) + 1)) + rng.choice(["", "I", "ii"])
+        sparse_text = " ".join(f"{p}{q}" for q, p in d.items())
+        c = rng.uniform(-1, 1)
+        forms += [(c, d), (c, dense_text), ("a", d), _core.PauliStringComplex(c, d), SPC(c, d), SPS(_core.Expression("a"), d)]
+        if sparse_text:
+            forms.append((c, sparse_text))
+    for k in range(0, len(forms), 7):
+        chunk = forms[k:k + 7]
+        span, weight = 0, 0
+        for t in chunk:
+            top, w = _term_span_and_weight(t)
+            span, weight = max(span, top), weight + w
+        got = _core._terms_info(chunk)
+        assert got[1] == span and got[2] == pytest.approx(weight / len(chunk)), chunk
+    assert _core._terms_info([(1.0, [("X", 0)])]) is None      # read in Python instead
+    assert _core._terms_info([(_core.Expression("a"), {0: "X"})]) is None
+
+
+def test_factory_fast_path_matches_python_path():
+    """The factory's C++ pass gives the same class and operator as reading the list in Python."""
+    rng = random.Random(9)
+    factory = pe.PauliStringSum
+    for _ in range(200):
+        n = rng.choice([6, 300, 3000])
+        terms = []
+        for _ in range(rng.randint(1, 12)):
+            d = {q: rng.choice("XYZ") for q in rng.sample(range(n), rng.randint(1, 3))}
+            c = rng.uniform(-1, 1)
+            terms.append(rng.choice([
+                (c, d), (c, " ".join(f"{p}{q}" for q, p in d.items())), _core.PauliStringComplex(c, d), SPC(c, d),
+                ("a", d), SPS(_core.Expression("b"), d), pe.PauliString(" ".join(f"{p}{q}" for q, p in d.items())),
+            ]))
+        fast = factory(terms)
+        slow = factory._build_read_in_python(terms)
+        assert type(fast) is type(slow), (type(fast), type(slow))
+        if isinstance(fast, pe.PauliStringSum):
+            assert fast == slow
+        else:
+            assert fast == slow and len(fast) == len(slow)
+
+
+class TestLeaving:
+    """A sparse result stays sparse while it fits the rule and comes back with bit
+    vectors once its strings grew too heavy; sums leave the sparse form only next
+    to a heavy operator with bit vectors."""
 
     @pytest.fixture(autouse=True)
     def default_threshold(self):
         pe.set_sparse_threshold(min_qubits=256, max_density=1 / 256)
         yield
 
+    @staticmethod
+    def fits(op):
+        """The rule, from the operator's own terms: span >= 256, mean weight <= span / 256."""
+        d = op.to_dictionary()
+        if isinstance(op, (_core.PauliStringComplex, SPC)):
+            d = [d]
+        weight = sum(len(o) for _, o in d) / len(d)
+        span = max(max(o) for _, o in d if o) + 1
+        return span >= 256 and weight <= span / 256
+
     def test_repeated_products(self):
-        h = pe.PauliStringSum([(1.0, {j: "X", j + 1: "Z"}) for j in range(0, 1024, 128)])
+        # weight 2 on 1922 qubits: products of weight 4 and 6 fit (<= 7.5), 8 and 10 do not
+        h = pe.PauliStringSum([(1.0, {j: "X", j + 1: "Z"}) for j in range(0, 2048, 128)])
         assert isinstance(h, SQC) and h.fits_sparse()
         p = h
+        kinds = []
         for _ in range(4):
             p = p * h
-            assert isinstance(p, _core.PauliStringSumComplex)
+            assert isinstance(p, SQC) == self.fits(p)
+            kinds.append(isinstance(p, SQC))
+        assert kinds == [True, True, False, False]   # sparse first, bit vectors once too heavy
         dense = h.to_dense()
         assert_same(p, dense * dense * dense * dense * dense)
 
@@ -530,12 +604,17 @@ class TestDenseResults:
         n = 1024
         h = pe.PauliStringSum([(1.0, {j: "X", j + 1: "Y", j + 2: "Z"}) for j in range(0, n - 2, 170)])   # 6 terms
         assert isinstance(h, SQC)
-        for r in (h ** 4, h.power(2), h.square(), h.commutator(h * 1.5)):
-            assert isinstance(r, _core.PauliStringSumComplex)
-        assert_same(h ** 4, h.to_dense() ** 4)
-        s = SPC(1.0, {0: "X", 100: "Y", 300: "Z", 511: "X"})
-        assert isinstance(s * SPC(1.0, {0: "Z"}), _core.PauliStringComplex)
-        assert isinstance(s.commutator(SPC(1.0, {0: "Z"})), _core.PauliStringComplex)
+        for r in (h ** 4, h.power(2), h.square(), h ** 1):
+            assert isinstance(r, SQC) == self.fits(r)
+        assert len(h.commutator(h * 1.5)) == 0
+        assert len(h ** 0) == 1 and (h ** 0).n_qubits() == 0
+        assert not isinstance(h ** 4, SQC)       # the powers grow too heavy and continue with bit vectors
+        for k in range(5):
+            assert_same(h ** k, h.to_dense() ** k)
+        s = SPC(1.0, {0: "X", 1023: "Y"})                                   # weight 2 on 1024 qubits
+        assert isinstance(s * SPC(1.0, {5: "Z"}), SPC)                      # weight 3 still fits
+        assert isinstance(s * SPC(1.0, {5: "Z", 6: "Z", 7: "Z"}), _core.PauliStringComplex)   # weight 5 does not
+        assert isinstance(s.commutator(SPC(1.0, {0: "Z"})), SPC)
 
     def test_sum_with_heavy_dense_operand(self):
         h = pe.PauliStringSum([(1.0, {j: "X", j + 1: "Z"}) for j in range(0, 1024, 128)])

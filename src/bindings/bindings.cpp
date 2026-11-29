@@ -1,4 +1,7 @@
 #include <bit>
+#include <cctype>
+#include <limits>
+#include <string_view>
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/complex.h>
 #include <nanobind/stl/string.h>
@@ -216,17 +219,6 @@ nb::object finish(SparsePauliString<C> s) {
         return nb::cast(s.to_dense());
 }
 
-// Products and commutators (also square and power) are always handed back with
-// bit vectors: they make strings heavier, so their results rarely stay sparse.
-// They are still computed in the sparse representation when both operands are sparse.
-template <typename T>
-auto dense_result(T value) {
-        if constexpr (pauliengine_detail::is_sparse<T>) {
-                return value.to_dense();
-        } else {
-                return value;
-        }
-}
 
 // Arithmetic of an unweighted string or set U with a weighted operator W
 // (Arithmetic.h): U counts with coefficient 1.0 * i**k on every element.
@@ -234,15 +226,15 @@ template <typename W, typename U, typename ClsW, typename ClsU>
 void bind_unweighted_pair(ClsW& cls_w, ClsU& cls_u) {
         cls_w.def("__add__", [](const W& a, const U& b) { return finish(a + b); },
                   "Sum with an unweighted operator, which counts with coefficient 1.0 * i**phase.")
-             .def("__mul__", [](const W& a, const U& b) { return dense_result(a * b); },
+             .def("__mul__", [](const W& a, const U& b) { return finish(a * b); },
                   "Product with an unweighted operator, which counts with coefficient 1.0 * i**phase.")
-             .def("commutator", [](const W& a, const U& b) { return dense_result(commutator(a, b)); }, nb::arg("other"),
+             .def("commutator", [](const W& a, const U& b) { return finish(commutator(a, b)); }, nb::arg("other"),
                   "Commutator with an unweighted operator, which counts with coefficient 1.0 * i**phase.");
         cls_u.def("__add__", [](const U& a, const W& b) { return finish(a + b); },
                   "Sum with another operator; next to a weighted one this counts with coefficient 1.0 * i**phase.")
-             .def("__mul__", [](const U& a, const W& b) { return dense_result(a * b); },
+             .def("__mul__", [](const U& a, const W& b) { return finish(a * b); },
                   "Product with another operator; next to a weighted one this counts with coefficient 1.0 * i**phase.")
-             .def("commutator", [](const U& a, const W& b) { return dense_result(commutator(a, b)); }, nb::arg("other"),
+             .def("commutator", [](const U& a, const W& b) { return finish(commutator(a, b)); }, nb::arg("other"),
                   "Commutator with another operator; next to a weighted one this counts with coefficient 1.0 * i**phase.");
         cls_w.def("__sub__", [](const W& a, const U& b) { return finish(a - b); },
                   "Difference with an unweighted operator, which counts with coefficient 1.0 * i**phase.")
@@ -290,70 +282,266 @@ inline constexpr bool own_mul = (pauliengine_detail::is_pauli_string<A> && pauli
 template <typename A, typename B>
 inline constexpr bool own_commutator = std::is_same_v<A, B>;
 
-// Whether a Pauli string or Hamiltonian with bit vectors would itself be sparse
-// (pauliengine_detail::sparse_stays): only then does a sparse operand next to it
-// keep the operation sparse.
-template <typename C>
-bool dense_fits_sparse(const PauliString<C>& ps) {
-        size_t weight = 0;
-        int top = -1;
-        for (size_t w = 0; w < ps.x.size(); ++w) {
-                const uint64_t bits = ps.x[w] | ps.y[w];
-                weight += static_cast<size_t>(std::popcount(bits));
-                if (bits) top = static_cast<int>(64 * w + 63 - std::countl_zero(bits));
+// What the sparse rule (pauliengine_detail::sparse_stays) looks at: the span
+// (highest qubit + 1) and the mean weight of the strings.
+struct Extent {
+        double span = 0;
+        double weight = 0;     // total over all strings
+        double count = 0;      // number of strings
+        bool capped = false;   // stopped early: the mean weight is surely above the cap
+        double mean() const { return count > 0 ? weight / count : 0.0; }
+        void merge(const Extent& o) {
+                span = std::max(span, o.span);
+                weight += o.weight;
+                count += o.count;
         }
-        return pauliengine_detail::sparse_stays(top + 1.0, static_cast<double>(weight));
+};
+
+// The extent of the words x, y (nw each), merged into e.
+inline void add_extent(const uint64_t* x, const uint64_t* y, size_t nw, Extent& e) {
+        size_t weight = 0;
+        for (size_t w = 0; w < nw; ++w) {
+                const uint64_t bits = x[w] | y[w];
+                weight += static_cast<size_t>(std::popcount(bits));
+                if (bits) e.span = std::max(e.span, 64.0 * static_cast<double>(w) + 64.0 - std::countl_zero(bits));
+        }
+        e.weight += static_cast<double>(weight);
+        e.count += 1;
 }
 template <typename C>
-bool dense_fits_sparse(const QubitHamiltonian<C>& h) {
-        size_t max_weight = 0;
-        int top = -1;
-        for (const auto& ps : h.terms()) {
-                size_t weight = 0;
-                for (size_t w = 0; w < ps.x.size(); ++w) {
-                        const uint64_t bits = ps.x[w] | ps.y[w];
-                        weight += static_cast<size_t>(std::popcount(bits));
-                        if (bits) top = std::max(top, static_cast<int>(64 * w + 63 - std::countl_zero(bits)));
+Extent extent(const PauliString<C>& ps, double = 0) {
+        Extent e;
+        add_extent(ps.x.data(), ps.y.data(), ps.x.size(), e);
+        return e;
+}
+// A sum with bit vectors can be large: the scan stops once the total weight so far
+// exceeds mean_cap times the number of strings, which already decides that the mean
+// weight is above mean_cap and the operator does not fit.
+template <typename C>
+Extent extent(const QubitHamiltonian<C>& h, double mean_cap = std::numeric_limits<double>::infinity()) {
+        Extent e;
+        const auto& rows = h.term_storage();
+        const double total_cap = mean_cap * static_cast<double>(rows.size());
+        for (size_t i = 0; i < rows.size(); ++i) {
+                add_extent(rows.x(i), rows.y(i), rows.width(), e);
+                if (e.weight > total_cap) {
+                        e.capped = true;
+                        break;
                 }
-                max_weight = std::max(max_weight, weight);
         }
-        return pauliengine_detail::sparse_stays(top + 1.0, static_cast<double>(max_weight));
+        return e;
+}
+template <typename C>
+Extent extent(const SparsePauliString<C>& s, double = 0) {
+        Extent e;
+        if (!s.sites.empty()) e.span = pauliengine_detail::site_qubit(s.sites.back()) + 1.0;
+        e.weight = static_cast<double>(s.sites.size());
+        e.count = 1;
+        return e;
+}
+template <typename C>
+Extent extent(const SparsePauliStringSum<C>& h, double = 0) {
+        Extent e;
+        e.span = static_cast<double>(h.span());
+        e.weight = static_cast<double>(h.terms().sites.size());
+        e.count = static_cast<double>(h.size());
+        return e;
+}
+
+// Whether an operator (or the product of two) fits the sparse representation. The
+// product of two strings weighs at most the sum of their weights, so over all pairs
+// the mean weight of a product is at most the sum of the mean weights of its
+// factors, and its span is at most the larger span. This bound decides before
+// anything is computed: products that may not fit are formed with bit vectors right
+// away, converting the small operands instead of the large result. Merged and
+// cancelled terms (and the commutator, which keeps only some pairs) can end up
+// heavier on average, so the result is checked again (see finish).
+// An upper bound of the span, known without a scan for operators with bit vectors.
+template <typename C>
+double span_bound(const PauliString<C>& ps) { return 64.0 * static_cast<double>(ps.x.size()); }
+template <typename C>
+double span_bound(const QubitHamiltonian<C>& h) { return 64.0 * static_cast<double>(h.term_storage().width()); }
+template <typename C>
+double span_bound(const SparsePauliString<C>& s) { return extent(s).span; }
+template <typename C>
+double span_bound(const SparsePauliStringSum<C>& h) { return static_cast<double>(h.span()); }
+
+template <typename T>
+bool fits_sparse(const T& x) {
+        // a mean weight above max_density times the largest possible span cannot fit
+        const Extent e = extent(x, pauliengine_detail::sparse_threshold().max_density * span_bound(x));
+        return !e.capped && pauliengine_detail::sparse_stays(e.span, e.mean());
+}
+template <typename A, typename B>
+bool product_fits_sparse(const A& a, const B& b) {
+        // the product does not fit if its mean weight bound exceeds max_density times
+        // the largest possible span, so neither factor's scan needs to go on beyond that
+        const double cap = pauliengine_detail::sparse_threshold().max_density * std::max(span_bound(a), span_bound(b));
+        const Extent ea = extent(a, cap);
+        if (ea.capped) return false;
+        const Extent eb = extent(b, cap - ea.mean());
+        if (eb.capped) return false;
+        const double span = std::max(ea.span, eb.span);   // no string is heavier than the span
+        return pauliengine_detail::sparse_stays(span, std::min(ea.mean() + eb.mean(), span));
+}
+
+// (span, weight) of a Pauli string given as text the way the factories take
+// it: sparse "X0 Z2" (several tokens, or one with digits after the letter) or dense
+// "XIZ" (character i acts on qubit i). Same rules as pauliengine.sparse.span_and_weight.
+static void add_text_extent(const std::string& text, Extent& e) {
+        std::vector<std::string_view> tokens;
+        const std::string_view all(text);
+        for (size_t i = 0; i < all.size();) {
+                while (i < all.size() && std::isspace(static_cast<unsigned char>(all[i]))) ++i;
+                const size_t start = i;
+                while (i < all.size() && !std::isspace(static_cast<unsigned char>(all[i]))) ++i;
+                if (i > start) tokens.push_back(all.substr(start, i - start));
+        }
+        const auto digits = [](std::string_view t) {
+                return !t.empty() && std::all_of(t.begin(), t.end(), [](unsigned char c) { return std::isdigit(c); });
+        };
+        double weight = 0;
+        if (tokens.size() > 1 || (tokens.size() == 1 && digits(tokens[0].substr(1)))) {
+                for (std::string_view t : tokens) {
+                        if (t[0] == 'I' || t[0] == 'i' || !digits(t.substr(1))) continue;
+                        weight += 1;
+                        e.span = std::max(e.span, std::stod(std::string(t.substr(1))) + 1.0);
+                }
+        } else {
+                size_t end = text.size();
+                while (end > 0 && (text[end - 1] == 'I' || text[end - 1] == 'i')) --end;
+                for (char c : text) weight += (c != 'I' && c != 'i');
+                e.span = std::max(e.span, static_cast<double>(end));
+        }
+        e.weight += weight;
+        e.count += 1;
+}
+
+// The forms of the terms of a list given to the PauliStringSum factory (TermForm
+// bits) and their (span, mean weight), from one pass in C++: Pauli strings with
+// bit vectors, sparse or unweighted, and (coefficient, {qubit: Pauli} or text) pairs
+// with a number or a text as coefficient. None if a term has another form; the
+// factory then reads the list in Python.
+enum TermForm : int {
+        kUnweighted = 1,      // some term is an unweighted string
+        kAllUnweighted = 2,   // every term is one
+        kSymbolic = 4,        // some coefficient is symbolic
+        kSparse = 8,          // some term is a sparse string
+        kTuple = 16,          // some term is a (coefficient, operators) pair
+        kTupleText = 32,      // some pair gives its operators as text
+        kString = 64,         // some term is a Pauli string with bit vectors
+};
+
+static nb::object terms_info(nb::handle terms) {
+        Extent e;
+        int forms = kAllUnweighted;
+        size_t count = 0;
+        for (nb::handle t : nb::iter(terms)) {
+                ++count;
+                if (!nb::isinstance<unweighted_pauliString>(t)) forms &= ~kAllUnweighted;
+                if (nb::isinstance<PSC>(t)) {
+                        forms |= kString;
+                        const PSC& ps = nb::cast<const PSC&>(t);
+                        add_extent(ps.x.data(), ps.y.data(), ps.x.size(), e);
+                } else if (nb::isinstance<PSS>(t)) {
+                        forms |= kString | kSymbolic;
+                        const PSS& ps = nb::cast<const PSS&>(t);
+                        add_extent(ps.x.data(), ps.y.data(), ps.x.size(), e);
+                } else if (nb::isinstance<unweighted_pauliString>(t)) {
+                        forms |= kUnweighted;
+                        const unweighted_pauliString& u = nb::cast<const unweighted_pauliString&>(t);
+                        add_extent(u.x.data(), u.y.data(), u.x.size(), e);
+                } else if (nb::isinstance<SPC>(t)) {
+                        forms |= kSparse;
+                        e.merge(extent(nb::cast<const SPC&>(t)));
+                } else if (nb::isinstance<SPS>(t)) {
+                        forms |= kSparse | kSymbolic;
+                        e.merge(extent(nb::cast<const SPS&>(t)));
+                } else if (nb::isinstance<nb::tuple>(t) && nb::len(t) == 2) {
+                        forms |= kTuple;
+                        const nb::handle coeff = t[0];
+                        if (nb::isinstance<nb::str>(coeff)) {
+                                forms |= kSymbolic;
+                        } else if (!(PyFloat_Check(coeff.ptr()) || PyLong_Check(coeff.ptr()) || PyComplex_Check(coeff.ptr()))) {
+                                return nb::none();
+                        }
+                        const nb::handle ops = t[1];
+                        if (nb::isinstance<nb::dict>(ops)) {
+                                double weight = 0;
+                                for (auto [q, p] : nb::borrow<nb::dict>(ops)) {
+                                        const std::string pauli = nb::cast<std::string>(p);
+                                        if (pauli == "I" || pauli == "i") continue;
+                                        weight += 1;
+                                        e.span = std::max(e.span, nb::cast<double>(q) + 1.0);
+                                }
+                                e.weight += weight;
+                                e.count += 1;
+                        } else if (nb::isinstance<nb::str>(ops)) {
+                                forms |= kTupleText;
+                                add_text_extent(nb::cast<std::string>(ops), e);
+                        } else {
+                                return nb::none();
+                        }
+                } else {
+                        return nb::none();
+                }
+        }
+        if (count == 0) forms &= ~kAllUnweighted;
+        return nb::make_tuple(forms, e.span, e.mean());
+}
+
+// A product-like op (*, commutator, square) of two sparse operands: sparse if the
+// result surely fits the sparse representation, else with bit vectors from the start.
+template <typename A, typename B, typename Op>
+nb::object sparse_product(const A& a, const B& b, Op op) {
+        if (!product_fits_sparse(a, b)) return nb::cast(op(a.to_dense(), b.to_dense()));
+        return nb::object(finish(op(a, b)));
+}
+
+// h**k for a sparse h: the powers stay sparse while they fit the sparse
+// representation; once one does not (products make strings heavier), the rest
+// is multiplied with bit vectors.
+template <typename C>
+nb::object sparse_power(const SparsePauliStringSum<C>& h, int k) {
+        if (k < 0) throw std::runtime_error("Negative power not supported for PauliStringSum");
+        if (k == 0) return finish(SparsePauliStringSum<C>::unit());
+        if (k == 1) return finish(h);
+        const QubitHamiltonian<C> factor = h.to_dense();
+        if (!product_fits_sparse(h, h)) return nb::cast(factor.power(k));
+        SparsePauliStringSum<C> result = h.square();
+        int done = 2;
+        for (; done < k && product_fits_sparse(result, h); ++done) result = result * h;
+        if (done == k) return finish(std::move(result));
+        QubitHamiltonian<C> dense = result.to_dense();
+        for (; done < k; ++done) dense = dense * factor;
+        return nb::cast(std::move(dense));
 }
 
 template <typename T>
 inline constexpr bool is_dense_string_family = pauliengine_detail::is_pauli_string<T> || pauliengine_detail::is_hamiltonian<T>;
 
-// a + b or a - b for the bindings. A sparse operand next to a Pauli string or Hamiltonian
-// with bit vectors that does not fit the sparse representation (for example a
-// product that already went back to bit vectors) is turned into bit vectors
-// instead, so that chains of operations do not switch back and forth.
-template <typename A, typename B, typename Op>
+// a op b for the bindings (+, -, and with Product, * and commutator). A sparse
+// operand next to a Pauli string or Hamiltonian with bit vectors is turned into bit
+// vectors if the other one does not fit the sparse representation (for a sum), or
+// if the product may not fit it (see product_fits_sparse), so that chains of
+// operations do not switch back and forth. A sparse result that no longer fits the
+// representation is converted (see finish).
+template <bool Product, typename A, typename B, typename Op>
 auto mixed(const A& a, const B& b, Op op) {
         using namespace pauliengine_detail;
+        const auto stays = [&](const auto& sparse, const auto& dense) {
+                return Product ? product_fits_sparse(sparse, dense) : fits_sparse(dense);
+        };
         if constexpr (is_sparse<A> && is_dense_string_family<B>) {
-                if (!dense_fits_sparse(b)) return nb::cast(op(a.to_dense(), b));
+                if (!stays(a, b)) return nb::cast(op(a.to_dense(), b));
                 return nb::object(finish(op(a, b)));
         } else if constexpr (is_dense_string_family<A> && is_sparse<B>) {
-                if (!dense_fits_sparse(a)) return nb::cast(op(a, b.to_dense()));
+                if (!stays(b, a)) return nb::cast(op(a, b.to_dense()));
                 return nb::object(finish(op(a, b)));
+        } else if constexpr (Product && is_sparse<A> && is_sparse<B>) {
+                return sparse_product(a, b, op);
         } else {
                 return finish(op(a, b));
-        }
-}
-
-// a * b or [a, b] for the bindings, always with bit vectors (see dense_result).
-// A sparse operand next to a Pauli string or Hamiltonian with bit vectors is
-// converted first, so the bit-vector algorithms do the work; next to cycles, orbits
-// and other sparse operators the sparse algorithms run and only the result is converted.
-template <typename A, typename B, typename Op>
-auto product_like(const A& a, const B& b, Op op) {
-        using namespace pauliengine_detail;
-        if constexpr (is_sparse<A> && is_dense_string_family<B>) {
-                return dense_result(op(a.to_dense(), b));
-        } else if constexpr (is_dense_string_family<A> && is_sparse<B>) {
-                return dense_result(op(a, b.to_dense()));
-        } else {
-                return dense_result(op(a, b));
         }
 }
 
@@ -364,17 +552,17 @@ void bind_arithmetic(Cls& cls, TypeList<Bs...>) {
         ([&] {
                 using B = Bs;
                 if constexpr (!own_add<A, B>) {
-                        cls.def("__add__", [](const A& a, const B& b) { return mixed(a, b, [](const auto& x, const auto& y) { return x + y; }); },
+                        cls.def("__add__", [](const A& a, const B& b) { return mixed<false>(a, b, [](const auto& x, const auto& y) { return x + y; }); },
                                 "Sum with another operator; a PauliStringSum unless both are in the same family.");
-                        cls.def("__sub__", [](const A& a, const B& b) { return mixed(a, b, [](const auto& x, const auto& y) { return x - y; }); },
+                        cls.def("__sub__", [](const A& a, const B& b) { return mixed<false>(a, b, [](const auto& x, const auto& y) { return x - y; }); },
                                 "Difference with another operator; a PauliStringSum unless both are in the same family.");
                 }
                 if constexpr (!own_mul<A, B>) {
-                        cls.def("__mul__", [](const A& a, const B& b) { return product_like(a, b, [](const auto& x, const auto& y) { return x * y; }); },
+                        cls.def("__mul__", [](const A& a, const B& b) { return mixed<true>(a, b, [](const auto& x, const auto& y) { return x * y; }); },
                                 "Product with another operator; a PauliStringSum unless both are in the same family.");
                 }
                 if constexpr (!own_commutator<A, B>) {
-                        cls.def("commutator", [](const A& a, const B& b) { return product_like(a, b, [](const auto& x, const auto& y) { return commutator(x, y); }); }, nb::arg("other"),
+                        cls.def("commutator", [](const A& a, const B& b) { return mixed<true>(a, b, [](const auto& x, const auto& y) { return commutator(x, y); }); }, nb::arg("other"),
                                 "Commutator [self, other] with another operator; a PauliStringSum unless both are in "
                                 "the same family.");
                 }
@@ -582,13 +770,19 @@ auto bind_sparse_string(nb::module_& m, const char* name, const char* doc) {
                         "Hash over the operator part, the same as for the Pauli string with bit vectors.")
                 .def("get_hash", [](const S& s) { return hash_limbs_to_int(s.to_dense().get_hash()); },
                         "Invertible int key of the operator part (as PauliString.get_hash()).")
-                .def("__mul__", [](const S& a, const S& b) { return dense_result(a * b); }, "Product with the phase of the Pauli algebra, as a PauliString with bit vectors.")
-                .def("commutator", [](const S& a, const S& b) { return dense_result(a.commutator(b)); }, nb::arg("other"),
-                        "Commutator [self, other]: 2 * self * other if they anti-commute, else the zero string; "
-                        "as a PauliString with bit vectors.")
+                .def("__mul__", [](const S& a, const S& b) {
+                                return sparse_product(a, b, [](const auto& x, const auto& y) { return x * y; });
+                        },
+                        "Product with the phase of the Pauli algebra; with bit vectors if it no longer fits the sparse "
+                        "representation.")
+                .def("commutator", [](const S& a, const S& b) {
+                                return sparse_product(a, b, [](const auto& x, const auto& y) { return x.commutator(y); });
+                        }, nb::arg("other"),
+                        "Commutator [self, other]: 2 * self * other if they anti-commute, else the zero string; with "
+                        "bit vectors if it no longer fits the sparse representation.")
                 .def("fits_sparse", &S::fits_sparse,
-                        "Whether the string still fits the sparse representation (products and commutators are "
-                        "always returned with bit vectors).")
+                        "Whether the string still fits the sparse representation; results of arithmetic that do "
+                        "not are returned with bit vectors.")
                 .def("anticommutes", &S::anticommutes, nb::arg("other"), "True if the strings anti-commute.")
                 .def("targeted_commutator", &S::targeted_commutator, nb::arg("other"), nb::arg("target"),
                         "Coefficient of target's operator in [self, other].")
@@ -642,16 +836,27 @@ auto bind_sparse_hamiltonian(nb::module_& m, const char* name, const char* doc) 
                         nb::arg("pauli_string"), "True if the operator has a non-zero term.")
                 .def("__add__", [](const H& a, const H& b) { return finish(a + b); }, "Sum.")
                 .def("__sub__", [](const H& a, const H& b) { return finish(a - b); }, "Difference.")
-                .def("__mul__", [](const H& a, const H& b) { return dense_result(a * b); },
-                        "Product, as a PauliStringSum with bit vectors; h * h uses the square formula (only "
-                        "commuting pairs, each once).")
-                .def("square", [](const H& h) { return dense_result(h.square()); }, "self * self, visiting each commuting pair once.")
-                .def("__pow__", [](const H& h, int k) { return dense_result(h.power(k)); }, "Raise to a non-negative integer power.")
-                .def("power", [](const H& h, int k) { return dense_result(h.power(k)); }, "Raise to a non-negative integer power.")
+                .def("__mul__", [](const H& a, const H& b) {
+                                if (&a == &b) return sparse_product(a, a, [](const auto& x, const auto&) { return x.square(); });
+                                return sparse_product(a, b, [](const auto& x, const auto& y) { return x * y; });
+                        },
+                        "Product; h * h uses the square formula (only commuting pairs, each once). With bit vectors "
+                        "if the result no longer fits the sparse representation.")
+                .def("square", [](const H& h) {
+                                return sparse_product(h, h, [](const auto& x, const auto&) { return x.square(); });
+                        }, "self * self, visiting each commuting pair once.")
+                .def("__pow__", [](const H& h, int k) { return sparse_power(h, k); },
+                        "Raise to a non-negative integer power; continues with bit vectors once a power no longer fits "
+                        "the sparse representation.")
+                .def("power", [](const H& h, int k) { return sparse_power(h, k); },
+                        "Raise to a non-negative integer power; continues with bit vectors once a power no longer fits "
+                        "the sparse representation.")
                 .def("fits_sparse", &H::fits_sparse,
-                        "Whether the operator still fits the sparse representation; sums that do not are returned "
-                        "with bit vectors (products and commutators always are).")
-                .def("commutator", [](const H& a, const H& b) { return dense_result(a.commutator(b)); }, nb::arg("other"),
+                        "Whether the operator still fits the sparse representation; results of arithmetic that do "
+                        "not are returned with bit vectors.")
+                .def("commutator", [](const H& a, const H& b) {
+                                return sparse_product(a, b, [](const auto& x, const auto& y) { return x.commutator(y); });
+                        }, nb::arg("other"),
                         "Commutator [self, other]; only pairs sharing a qubit are visited when they are few.")
                 .def("targeted_commutator", [](const H& a, const H& b, const S& t) { return a.targeted_commutator(b, t); },
                         nb::arg("other"), nb::arg("target"), "Coefficient of target's operator in [self, other], via a hash join.")
@@ -712,11 +917,14 @@ NB_MODULE(_core, m) {
                 t.min_qubits = min_qubits;
                 t.max_density = max_density;
         }, nb::arg("min_qubits"), nb::arg("max_density"), "Set the sparse threshold; see pauliengine.set_sparse_threshold.");
-        m.def("_sparse_enters", &pauliengine_detail::sparse_enters, nb::arg("span"), nb::arg("max_weight"),
-              "Whether an operator with this span and heaviest string is built sparse.");
-        m.def("_fits_sparse", [](const QHC& h) { return dense_fits_sparse(h); }, nb::arg("hamiltonian"),
+        m.def("_sparse_enters", &pauliengine_detail::sparse_enters, nb::arg("span"), nb::arg("mean_weight"),
+              "Whether an operator with this span and mean weight of its strings is built sparse.");
+        m.def("_terms_info", &terms_info, nb::arg("terms"),
+              "(forms, highest qubit + 1, mean weight) of the terms of a list given to PauliStringSum, "
+              "or None if a term has a form read in Python.");
+        m.def("_fits_sparse", [](const QHC& h) { return fits_sparse(h); }, nb::arg("hamiltonian"),
               "Whether a sum with bit vectors would be sparse by the rule.");
-        m.def("_fits_sparse", [](const QHS& h) { return dense_fits_sparse(h); }, nb::arg("hamiltonian"),
+        m.def("_fits_sparse", [](const QHS& h) { return fits_sparse(h); }, nb::arg("hamiltonian"),
               "Whether a sum with bit vectors would be sparse by the rule.");
         m.attr("__build_type__") = std::string(build_type());
         m.attr("__compiler_flags__") = compiler_flags();

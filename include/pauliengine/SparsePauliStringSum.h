@@ -68,9 +68,57 @@ class SparsePauliStringSum {
                 *this = SparsePauliStringSum(sparse);
         }
 
-        /// The same operator as a QubitHamiltonian.
-        explicit SparsePauliStringSum(const QubitHamiltonian<Coeff>& dense)
-                : SparsePauliStringSum(dense.paulistrings()) {}
+        /// The same operator as a QubitHamiltonian. Its terms are compacted already,
+        /// so the sites are read off the words row by row, in parallel, and nothing
+        /// is merged.
+        explicit SparsePauliStringSum(const QubitHamiltonian<Coeff>& dense) {
+                using pauliengine_detail::for_each_index;
+                using pauliengine_detail::use_threads;
+                const auto& rows = dense.term_storage();
+                const size_t n = rows.size();
+                const size_t nw = rows.width();
+                if (64 * nw > pauliengine_detail::kMaxSparseQubit + 1) {
+                        throw std::length_error("sparse Pauli string: qubit index beyond 2^30 - 1");
+                }
+                // weight of every kept term (zero coefficients left by scaling with 0 are dropped)
+                std::vector<uint64_t> weight(n, 0);
+                std::vector<char> keep(n, 0);
+                for_each_index(n, use_threads(n * nw), [&](size_t i) {
+                        if (pauliengine_detail::coeff_is_zero(rows.coeff(i))) return;
+                        keep[i] = 1;
+                        uint64_t w = 0;
+                        for (size_t k = 0; k < nw; ++k) w += static_cast<uint64_t>(std::popcount(rows.x(i)[k] | rows.y(i)[k]));
+                        weight[i] = w;
+                });
+                std::vector<size_t> row(n + 1, 0);    // output index of input row i
+                std::vector<uint64_t> start(1, 0);
+                for (size_t i = 0; i < n; ++i) {
+                        row[i + 1] = row[i] + keep[i];
+                        if (keep[i]) start.push_back(start.back() + weight[i]);
+                }
+                Terms terms;
+                terms.start.assign(start.begin(), start.end());
+                terms.sites.resize(start.back());
+                terms.coeffs.resize(row[n]);
+                for_each_index(n, use_threads(n * nw), [&](size_t i) {
+                        if (!keep[i]) return;
+                        const size_t r = row[i];
+                        Site* out = terms.sites.data() + start[r];
+                        const uint64_t* x = rows.x(i);
+                        const uint64_t* y = rows.y(i);
+                        for (size_t k = 0; k < nw; ++k) {
+                                uint64_t bits = x[k] | y[k];
+                                while (bits) {
+                                        const unsigned b = static_cast<unsigned>(std::countr_zero(bits));
+                                        *out++ = pauliengine_detail::make_site(static_cast<uint32_t>(64 * k + b),
+                                                static_cast<uint32_t>(((x[k] >> b) & 1u) | (((y[k] >> b) & 1u) << 1)));
+                                        bits &= bits - 1;
+                                }
+                        }
+                        terms.coeffs[r] = rows.coeff(i);
+                });
+                terms_ = std::move(terms);
+        }
 
         /// Already compacted terms.
         static SparsePauliStringSum from_terms(Terms terms) {
@@ -102,14 +150,26 @@ class SparsePauliStringSum {
 
         /// The operator as a QubitHamiltonian (bit vectors up to the highest qubit).
         QubitHamiltonian<Coeff> to_dense() const {
-                std::vector<PauliString<Coeff>> dense;
-                dense.reserve(size());
-                std::vector<uint64_t> x, y;
-                for (size_t i = 0; i < size(); ++i) {
-                        pauliengine_detail::words_of_sites(terms_.sites_of(i), terms_.weight_of(i), x, y);
-                        dense.emplace_back(x, y, terms_.coeffs[i]);
-                }
-                return QubitHamiltonian<Coeff>(std::move(dense));
+                // The terms are compacted, so the rows are written straight into the
+                // flat storage, in parallel, and nothing is merged.
+                using Storage = typename QubitHamiltonian<Coeff>::TermStorage;
+                const size_t n = size();
+                const size_t nw = (span() + 63) / 64;
+                Storage out(n, nw);
+                pauliengine_detail::for_each_index(n, pauliengine_detail::use_threads(n * (nw + 4)), [&](size_t i) {
+                        uint64_t* x = out.x(i);
+                        uint64_t* y = out.y(i);
+                        std::fill(x, x + 2 * nw, uint64_t{0});   // x and y words are adjacent
+                        const Site* s = terms_.sites_of(i);
+                        for (size_t k = 0, w = terms_.weight_of(i); k < w; ++k) {
+                                const uint32_t q = pauliengine_detail::site_qubit(s[k]);
+                                const uint32_t p = pauliengine_detail::site_pauli(s[k]);
+                                if (p & 1u) x[q / 64] |= uint64_t{1} << (q % 64);
+                                if (p & 2u) y[q / 64] |= uint64_t{1} << (q % 64);
+                        }
+                        out.set_coeff(i, terms_.coeffs[i]);
+                });
+                return QubitHamiltonian<Coeff>(std::move(out), already_compacted);
         }
 
         Hamiltonian_structure<Coeff> to_dictionary() const {
@@ -328,7 +388,7 @@ class SparsePauliStringSum {
         /// Whether the operator still fits the sparse representation (see
         /// pauliengine_detail::sparse_stays); otherwise to_dense() is the better form.
         bool fits_sparse() const {
-                return pauliengine_detail::sparse_stays(static_cast<double>(span()), static_cast<double>(max_weight()));
+                return pauliengine_detail::sparse_stays(static_cast<double>(span()), mean_weight());
         }
 
         bool is_all_z() const {
@@ -413,6 +473,9 @@ class SparsePauliStringSum {
         Terms terms_;
 
         size_t average_weight() const { return size() ? terms_.sites.size() / size() : 0; }
+        double mean_weight() const {
+                return size() ? static_cast<double>(terms_.sites.size()) / static_cast<double>(size()) : 0.0;
+        }
 
         size_t max_weight() const {
                 size_t w = 0;

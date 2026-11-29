@@ -16,6 +16,7 @@ from ._core import (
     SparsePauliStringSumSymbolic,
     unweighted_pauliString,
     _fits_sparse,
+    _terms_info,
     unweighted_PauliStringSum,
 )
 from .sparse import span_and_weight, use_sparse
@@ -86,6 +87,21 @@ def _sparse_hamiltonian(terms, symbolic: bool):
         else:
             strings.append(SparsePauliStringComplex(t))
     return SparsePauliStringSumComplex(strings)
+
+
+# Bits of _terms_info (see TermForm in bindings.cpp).
+_UNWEIGHTED, _ALL_UNWEIGHTED, _SYMBOLIC, _SPARSE, _TUPLE, _TUPLE_TEXT, _STRING = 1, 2, 4, 8, 16, 32, 64
+
+
+def _dense_terms(terms):
+    """Strings, or (number, operators) pairs given as text or next to strings: one
+    complex Pauli string with bit vectors per term."""
+    return [
+        t.to_dense() if isinstance(t, _SPARSE_STRINGS)
+        else PauliStringComplex(complex(t[0]), t[1]) if isinstance(t, tuple)
+        else t
+        for t in terms
+    ]
 
 
 def _weighted_term(term):
@@ -163,7 +179,7 @@ class PauliStringSumFactory:
     """Factory behind ``pauliengine.PauliStringSum``.
 
     Builds a ``PauliStringSumComplex`` or, as soon as any term is symbolic, a
-    ``PauliStringSumSymbolic``. When every string is light on many qubits it gives
+    ``PauliStringSumSymbolic``. When the strings are light on average on many qubits it gives
     a ``SparsePauliStringSumComplex`` or ``SparsePauliStringSumSymbolic`` instead
     (see ``set_sparse_threshold``), whatever the form of the input; an existing sum
     or an OpenFermion operator is decided by the same rule.
@@ -236,6 +252,30 @@ class PauliStringSumFactory:
             # Empty list → zero Complex Hamiltonian
             return PauliStringSumComplex.zero()
 
+        info = _terms_info(pauli_strings)   # forms and extent of all terms, one pass in C++
+        if info is None:
+            return self._build_read_in_python(pauli_strings)
+        forms, span, mean_weight = info
+        if forms & _ALL_UNWEIGHTED:
+            return unweighted_PauliStringSum(list(pauli_strings))
+        if forms & _UNWEIGHTED:
+            # Next to weighted terms, an unweighted string gets the coefficient i**phase.
+            return self(list(map(_weighted_term, pauli_strings)))
+        symbolic = bool(forms & _SYMBOLIC)
+        # Every string light on many qubits: store only the sites. The form of the
+        # input (tuples, strings with bit vectors or sparse ones) does not matter.
+        if use_sparse(span, mean_weight):
+            return _sparse_hamiltonian(pauli_strings, symbolic)
+        if symbolic:
+            return PauliStringSumSymbolic([_to_symbolic_ps(t) for t in pauli_strings])
+        if not forms & (_SPARSE | _TUPLE):                        # Pauli strings only
+            return PauliStringSumComplex(pauli_strings)
+        if not forms & (_SPARSE | _TUPLE_TEXT | _STRING):         # (number, {qubit: Pauli}) pairs only
+            return PauliStringSumComplex(pauli_strings)
+        return PauliStringSumComplex(_dense_terms(pauli_strings))
+
+    def _build_read_in_python(self, pauli_strings):
+        """The factory for terms of forms that _terms_info does not read."""
         if all(isinstance(t, unweighted_pauliString) for t in pauli_strings):
             return unweighted_PauliStringSum(list(pauli_strings))
 
@@ -249,27 +289,18 @@ class PauliStringSumFactory:
             raise ValueError(
                 f"{self._name} of type {arg_type} has no builder registered"
             )
-        # Every string light on many qubits: store only the sites. The form of the
-        # input (tuples, strings with bit vectors or sparse ones) does not matter.
-        span, max_weight = 0, 0
+        span, total = 0, 0
         for t in pauli_strings:
             top, weight = _term_span_and_weight(t)
             span = max(span, top)
-            max_weight = max(max_weight, weight)
-        if use_sparse(span, max_weight):
+            total += weight
+        if use_sparse(span, total / len(pauli_strings) if pauli_strings else 0):
             return _sparse_hamiltonian(pauli_strings, arg_type is PauliStringSymbolic)
         if arg_type is PauliStringSymbolic:
             return builder([_to_symbolic_ps(t) for t in pauli_strings])
         if all(isinstance(t, tuple) and isinstance(t[1], dict) for t in pauli_strings):
             return builder(pauli_strings)
-        # Strings, or tuples with operators as text or next to strings: one Pauli
-        # string per term.
-        return builder([
-            t.to_dense() if isinstance(t, _SPARSE_STRINGS)
-            else PauliStringComplex(complex(t[0]), t[1]) if isinstance(t, tuple)
-            else t
-            for t in pauli_strings
-        ])
+        return builder(_dense_terms(pauli_strings))
 
     @staticmethod
     def from_openfermion(qop: Any) -> PauliStringSumComplex:

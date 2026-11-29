@@ -93,6 +93,18 @@ class QubitHamiltonian{
                 store_ = copy_strings(terms);
         }
 
+        /// The flat storage of the terms: pauliengine_detail::FlatTerms for complex,
+        /// pauliengine_detail::SymbolicTerms for polynomial coefficients.
+        using TermStorage = Storage;
+
+        /// From flat storage whose terms are already compacted: no two share an
+        /// operator, and no coefficient is zero. Takes it over without sorting.
+        QubitHamiltonian(TermStorage&& store, already_compacted_t) : store_(std::move(store)) {}
+
+        /// The flat storage of the terms (read-only), for conversions without
+        /// building one Pauli string per term.
+        const TermStorage& term_storage() const { return store_; }
+
         QubitHamiltonian(const Hamiltonian_structure<Coeff>& data)
                 : QubitHamiltonian(strings_of(data)) {}
 

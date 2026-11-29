@@ -8,12 +8,15 @@ walks all of them. The sparse classes (``SparsePauliStringComplex``,
 non-identity sites, so their cost grows with the weight instead.
 
 The factories pick the sparse classes when the operator spans at least
-``min_qubits`` qubits (highest qubit index + 1) and every one of its strings is no
-heavier than ``max_density`` times that span; a single heavy string keeps the whole
-operator with bit vectors. Only the content decides, not the form of the input
-(tuples, strings with bit vectors or sparse ones, an existing sum). Sums, differences and scaling keep a
-sparse operand sparse; products and commutators always return the classes with bit
-vectors, since they make strings heavier.
+``min_qubits`` qubits (highest qubit index + 1) and its strings weigh on average at
+most ``max_density`` times that span. The sparse classes keep the sites of all
+strings one after another, so a few heavy strings among many light ones cost only
+themselves and do not make the whole operator dense. Only the content decides, not the form of the input
+(tuples, strings with bit vectors or sparse ones, an existing sum). Sums,
+differences and scaling keep a sparse operand sparse. Products and commutators make
+strings heavier: they stay sparse while the result fits the rule (its mean weight
+is at most the sum of the mean weights of the factors, checked before and again
+after the product) and are formed with bit vectors otherwise.
 """
 
 from __future__ import annotations
@@ -25,17 +28,18 @@ def set_sparse_threshold(min_qubits: float | None = None, max_density: float | N
     """Change when operators are stored sparse.
 
     The factories ``PauliString`` and ``PauliStringSum`` build a sparse operator
-    when it spans at least ``min_qubits`` qubits and each of its strings has a
-    weight of at most ``max_density`` times the span. Products and commutators of sparse operators
-    always come back with bit vectors. A sum of a sparse operand with an operator
-    with bit vectors that misses this rule is formed with bit vectors as well, so
+    when it spans at least ``min_qubits`` qubits and its strings have a mean
+    weight of at most ``max_density`` times the span. Products and commutators of
+    sparse operators stay sparse while the result fits this rule and are
+    formed with bit vectors otherwise; a sum of a sparse operand with an operator
+    with bit vectors that misses the rule is formed with bit vectors as well, so
     chains of operations do not switch back and forth.
 
     Args:
         min_qubits: Smallest span (highest qubit index + 1) for a sparse operator.
             ``0`` makes every operator within the density limit sparse,
             ``float("inf")`` turns sparse operators off. Default 256.
-        max_density: Largest weight of any string, as a fraction of the
+        max_density: Largest mean weight of the strings, as a fraction of the
             span. Default 1/256, so strings of weight 2 are sparse from 512 qubits on
             and strings of weight 4 from 1024.
     """
@@ -54,9 +58,9 @@ def get_sparse_threshold() -> dict[str, float]:
     return {"min_qubits": min_qubits, "max_density": max_density}
 
 
-def use_sparse(span: int, max_weight: int) -> bool:
-    """Whether an operator with this span and heaviest string is built sparse."""
-    return _sparse_enters(float(span), float(max_weight))
+def use_sparse(span: int, mean_weight: float) -> bool:
+    """Whether an operator with this span and mean weight of its strings is built sparse."""
+    return _sparse_enters(float(span), float(mean_weight))
 
 
 def span_and_weight(ops) -> tuple[int, int]:

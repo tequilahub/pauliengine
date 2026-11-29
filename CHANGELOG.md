@@ -58,14 +58,17 @@ Pauli decomposition of matrices.
   operator hash. The full Pauli string and Hamiltonian API is available (methods without
   a sparse algorithm, such as `to_matrix`, go through `to_dense()`).
   `pe.PauliString` and `pe.PauliStringSum` build them automatically when an operator
-  spans at least 256 qubits and every one of its strings is at most 1/256 of the span
-  long (whatever the form of the input, including existing sums and OpenFermion
+  spans at least 256 qubits and its strings are on average at most 1/256 of the span
+  long, so a few heavy strings among many light ones do not make it dense (whatever the form of the input, including existing sums and OpenFermion
   operators); `pe.set_sparse_threshold` / `pe.get_sparse_threshold` change this. A sparse
   operand keeps the result of `+`, `-` and scaling sparse with every other operator,
   including cycles, orbits (expanded into sparse strings) and unweighted ones, unless the
   other operand has bit vectors and does not fit the rule. Products and commutators
-  (also `square` and `**`) always come back as `PauliString` / `PauliStringSum` with
-  bit vectors; two sparse operands are still multiplied in the sparse representation.
+  (also `square` and `**`) stay sparse while the result fits the rule: its mean weight is
+  at most the sum of the mean weights of the factors, so this is decided before anything
+  is computed (and checked again afterwards), and products that might not fit are formed
+  with bit vectors from the start (the small operands are converted, not the large result). Conversions between
+  the two forms write the flat storage directly and in parallel, without merging again.
   Every Python constructor that takes Pauli strings also takes sparse ones (sums from
   lists in any mix, `PauliCycle(n, base)`, `unweighted_pauliString(s)`,
   `unweighted_PauliStringSum(h)`). Sparse and bit-vector classes have the same methods
@@ -177,6 +180,12 @@ Pauli decomposition of matrices.
 
 ### Changed
 
+- The `pe.PauliStringSum` factory reads its list once in C++ (`_terms_info`): the forms of
+  the terms (strings with bit vectors, sparse or unweighted, `(coefficient, operators)` pairs,
+  numeric or symbolic) and the extent that decides between sparse and bit vectors, instead
+  of several loops in Python. It then hands the list straight to the matching constructor.
+  For 100 000 Pauli strings with bit vectors this takes 7 instead of 93 ms; lists of tuples
+  build in about half the time. Forms it does not read are handled in Python as before.
 - **Symbolic sums are stored flat**, like complex ones: the operator words of all terms
   in one block and the polynomial coefficients in a vector, instead of one `PauliString`
   object per term. Sums, differences, scaling, compaction, `dagger`, `diff` and `subs`

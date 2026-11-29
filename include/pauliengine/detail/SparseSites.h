@@ -172,16 +172,18 @@ inline void check_sites(const Site* s, size_t n) {
 }
 
 /// When operators are stored sparse: an operator spanning `span` qubits (highest
-/// qubit index + 1) whose heaviest string has `max_weight` sites is sparse if
-/// span >= min_qubits and every string is light, max_weight <= max_density * span
-/// (a single heavy string makes the whole operator dense). The
-/// Python factories build sparse operators by this rule, and a sparse sum is turned
-/// back into bit vectors once it misses the rule by more than kLeaveFactor (the
-/// Python bindings return products and commutators with bit vectors anyway).
+/// qubit index + 1) whose strings have `mean_weight` sites on average is sparse if
+/// span >= min_qubits and mean_weight <= max_density * span. The sparse storage
+/// keeps the sites of all strings one after another, so its cost grows with the
+/// total weight: a few heavy strings among many light ones cost only themselves.
+/// The Python factories build sparse operators by this rule, and a sparse result is
+/// turned back into bit vectors once it misses the rule by more than kLeaveFactor.
 struct SparseThreshold {
         double min_qubits = 256.0;
         // 1/256: for weight-4 strings the sparse product only beats the bit vectors
-        // from about 1024 qubits on (measured with 100 to 1000 terms, one thread).
+        // from about 1024 qubits on (measured with 100 to 1000 terms, one thread);
+        // on mixtures of light and heavy strings the product breaks even at a mean
+        // weight of about span / 270, whatever the weight of the heavy ones.
         double max_density = 1.0 / 256.0;
         static constexpr double kLeaveFactor = 1.0;
 };
@@ -193,18 +195,18 @@ inline SparseThreshold& sparse_threshold() {
 }
 
 /// Whether an operator should be built sparse.
-inline bool sparse_enters(double span, double max_weight) {
+inline bool sparse_enters(double span, double mean_weight) {
         const SparseThreshold& t = sparse_threshold();
-        return span > 0 && span >= t.min_qubits && max_weight <= t.max_density * span;
+        return span > 0 && span >= t.min_qubits && mean_weight <= t.max_density * span;
 }
 
 /// Whether a sparse result should stay sparse (the rule, relaxed by kLeaveFactor;
 /// the zero operator and the identity always stay).
-inline bool sparse_stays(double span, double max_weight) {
+inline bool sparse_stays(double span, double mean_weight) {
         const SparseThreshold& t = sparse_threshold();
-        if (max_weight == 0) return true;
+        if (mean_weight == 0) return true;
         return span >= t.min_qubits / SparseThreshold::kLeaveFactor
-            && max_weight <= SparseThreshold::kLeaveFactor * t.max_density * span;
+            && mean_weight <= SparseThreshold::kLeaveFactor * t.max_density * span;
 }
 
 /// scale * i^k * a * b for either coefficient type.

@@ -162,7 +162,7 @@ Which class is built:
 |---|---|
 | numeric coefficients only | `PauliStringSumComplex` |
 | at least one symbolic coefficient | `PauliStringSumSymbolic` |
-| every string light on many qubits (section 8) | `SparsePauliStringSumComplex` / `...Symbolic` |
+| strings light on average, many qubits (section 8) | `SparsePauliStringSumComplex` / `...Symbolic` |
 | strings without a coefficient (section 9) | `unweighted_PauliStringSum` |
 
 You rarely need to know the class: `isinstance(x, pe.PauliStringSum)` is true for
@@ -357,7 +357,7 @@ field = pe.PauliStringSum([(0.5, {j: "X"}) for j in range(4096)])
 type(chain).__name__                    # 'SparsePauliStringSumComplex'
 
 chain + field                           # sums stay sparse
-chain.commutator(field)                 # products and commutators come back with bit vectors
+chain.commutator(field)                 # stays sparse: mean weight at most 2 + 1
 chain.fits_sparse()                     # True
 chain.to_dense()                        # the same operator with bit vectors
 
@@ -369,7 +369,13 @@ pe.set_sparse_threshold(min_qubits=256, max_density=1 / 256)   # back to the def
 Sparse classes have the same methods as the ones with bit vectors (plus
 `to_dense`, `fits_sparse` and, for strings, `sites`), compare equal to them and
 combine with every other representation, so code does not need to know which one
-it got. A single heavy string makes the whole sum use bit vectors.
+it got. The rule looks at the mean weight of the strings: the sparse classes keep
+the sites of all strings one after another, so a few heavy strings among many light
+ones cost only themselves. Products and commutators make strings heavier: before
+computing one, PauliEngine bounds the mean weight of the result (at most the sum of
+the mean weights of the factors) and uses bit vectors right away if the result might
+not fit; the result is checked again afterwards. Repeated products move to bit
+vectors once and stay there.
 
 ### 9. Lie algebras: unweighted strings
 
@@ -465,8 +471,12 @@ pytest tests/
 ## Citation
 
 If you use PauliEngine in academic work, please cite
-[arXiv:2601.02233](https://arxiv.org/abs/2601.02233); for Pauli cycles and
-orbits also [arXiv:2604.16701](https://arxiv.org/abs/2604.16701).
+[arXiv:2601.02233](https://arxiv.org/abs/2601.02233). For work involving the arithmetic of Pauli cycles or Pauli orbits, please additionally cite [arXiv:2604.16701](https://arxiv.org/abs/2604.16701).
+
+We encourage the reuse and further development of PauliEngine's algorithms and computational techniques in your own code, such as
+the prefix-partitioned product of Pauli string sums, the targeted commutator coefficients, the symmetry-adapted arithmetic, or the specialized sparse and symbolic kernels. If your work builds on any of these contributions, we would appreciate an acknowledgment of PauliEngine and a citation of the relevant papers,  even if you do not use the package itself.
+
+Thank you for supporting our work!
 
 
 
