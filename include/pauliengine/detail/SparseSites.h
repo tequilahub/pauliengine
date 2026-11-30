@@ -619,13 +619,15 @@ class SparseAccumulator {
         }
 };
 
-/// SparseAccumulator::run with keys that hold max_weight sites inline (4, 8 or 16;
-/// heavier terms spill into a pool).
+/// SparseAccumulator::run with keys that hold max_weight sites inline (4, 8, 16 or 32).
+/// Heavier terms spill into a pool; for those the 16-site keys are faster than the
+/// 32-site ones, since every key is copied and compared at its full size.
 template <typename Coeff, typename Gen>
 SparseTerms<Coeff> accumulate(size_t max_weight, size_t rows, size_t terms_per_row, size_t work_per_row, Gen&& gen) {
         if (max_weight <= 4) return SparseAccumulator<Coeff, 4>::run(rows, terms_per_row, work_per_row, gen);
         if (max_weight <= 8) return SparseAccumulator<Coeff, 8>::run(rows, terms_per_row, work_per_row, gen);
-        return SparseAccumulator<Coeff, 16>::run(rows, terms_per_row, work_per_row, gen);
+        if (max_weight <= 16 || max_weight > 32) return SparseAccumulator<Coeff, 16>::run(rows, terms_per_row, work_per_row, gen);
+        return SparseAccumulator<Coeff, 32>::run(rows, terms_per_row, work_per_row, gen);
 }
 
 }  // namespace pauliengine_detail
