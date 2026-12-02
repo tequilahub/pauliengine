@@ -37,6 +37,9 @@
 #include <complex>
 #include <cstdint>
 #include <initializer_list>
+#include <locale>
+#include <sstream>
+#include <version>
 #include <atomic>
 #include <thread>
 #include <stdexcept>
@@ -1318,6 +1321,22 @@ class Parser {
                 fail("unexpected '" + std::string(1, c) + "'");
         }
 
+        /// Reads [first, last) as one double. std::from_chars where the standard library
+        /// has it for floating point (MSVC, libstdc++; Apple's libc++ only from LLVM 20),
+        /// otherwise a stream in the "C" locale, so the decimal point is always '.'.
+        static bool parse_double(const char* first, const char* last, double& v) {
+#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L && !defined(PAULIENGINE_NO_FLOAT_FROM_CHARS)
+                const auto res = std::from_chars(first, last, v);
+                return res.ec == std::errc() && res.ptr == last;
+#else
+                if (first == last) return false;
+                std::istringstream in(std::string(first, last));
+                in.imbue(std::locale::classic());
+                in >> v;
+                return !in.fail() && in.peek() == std::char_traits<char>::eof();
+#endif
+        }
+
         Expression number() {
                 const size_t start = p_;
                 while (p_ < s_.size() && (digit(s_[p_]) || s_[p_] == '.')) ++p_;
@@ -1331,8 +1350,7 @@ class Parser {
                         }
                 }
                 double v = 0.0;
-                const auto res = std::from_chars(s_.data() + start, s_.data() + p_, v);
-                if (res.ec != std::errc() || res.ptr != s_.data() + p_) fail("invalid number");
+                if (!parse_double(s_.data() + start, s_.data() + p_, v)) fail("invalid number");
                 return Expression(v);
         }
 };
