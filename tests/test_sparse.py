@@ -57,6 +57,15 @@ def assert_same(sparse, dense):
         assert a.get(k, 0) == pytest.approx(b.get(k, 0), abs=1e-12 * scale), k
 
 
+def assert_same_string(sparse, dense):
+    """Equal Pauli strings: the same operator, coefficients equal up to rounding. The
+    sparse and the dense product form the coefficient in different places, and where
+    the compiler fuses multiply-adds (GCC on ARM) the last bits can differ."""
+    assert sparse.get_hash() == dense.get_hash()
+    scale = max(abs(complex(dense.coeff)), 1.0)
+    assert complex(sparse.coeff) == pytest.approx(complex(dense.coeff), abs=1e-12 * scale)
+
+
 CASES = [
     # (terms, qubits, max weight)
     (30, 8, 4),
@@ -81,12 +90,13 @@ class TestStrings:
             a, b = SPC(ca, da), SPC(cb, db)
             pa, pb = a.to_dense(), b.to_dense()
             prod = a * b
-            assert isinstance(prod, SPC) and prod == pa * pb     # fits the (relaxed) rule: stays sparse
+            assert isinstance(prod, SPC)                         # fits the (relaxed) rule: stays sparse
+            assert_same_string(prod, pa * pb)
             c = a.commutator(b)
             dc = pa.commutator(pb)
             assert isinstance(c, SPC)
             if dc.x:
-                assert c == dc
+                assert_same_string(c, dc)
             else:
                 assert complex(c.coeff) == 0
             assert a.anticommutes(b) == (len(dc.x) > 0)
