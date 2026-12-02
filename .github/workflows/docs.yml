@@ -1,12 +1,14 @@
 name: Documentation
 
 # Builds the Sphinx site (Python reference via autodoc, C++ reference via Doxygen and
-# Breathe) and publishes it on GitHub Pages. Pull requests only build it.
+# Breathe) and publishes it on GitHub Pages when a release is published, from the
+# release tag. Pull requests only build it; "Run workflow" publishes by hand.
 
 on:
-  push:
-    branches: [main]
-    tags: ["v*"]
+  # The github-pages environment must allow tags v* (Settings -> Environments ->
+  # github-pages -> Deployment branches and tags), since a release runs on its tag.
+  release:
+    types: [published]
   pull_request:
     paths: ["docs/**", "include/**", "src/**", "pyproject.toml", ".github/workflows/docs.yml"]
   workflow_dispatch:
@@ -16,17 +18,17 @@ permissions:
 
 concurrency:
   group: docs-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false      # never interrupt a running deployment
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0          # setuptools-scm reads the version from the tags
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -41,7 +43,7 @@ jobs:
       - name: Build the site
         run: python -m sphinx -b html docs docs/_build/html
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: docs/_build/html
 
@@ -57,4 +59,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
