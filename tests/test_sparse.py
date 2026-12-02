@@ -314,7 +314,7 @@ class TestSameInterface:
         assert SPS.to_complex(_core.Expression("2")) == 2
         m = [[0, 1], [2, 3]]
         assert_same(SQC.from_matrix(m), _core.PauliStringSumComplex.from_matrix(m))
-        import numpy as np
+        np = pytest.importorskip("numpy")   # optional dependency; the rest of this test ran already
         assert isinstance(SQC.from_matrix(np.array(m, dtype=complex)), SQC)
 
 

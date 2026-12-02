@@ -1,13 +1,18 @@
 import itertools
 import random
 
-import numpy as np
 import pytest
 
 import pauliengine as pe
 import pauliengine._core as _core
 
-MATRICES = {
+try:
+    import numpy as np
+except ImportError:  # only the comparisons with matrices need NumPy (an optional dependency)
+    np = None
+needs_numpy = pytest.mark.skipif(np is None, reason="needs NumPy")
+
+MATRICES = {} if np is None else {
     "I": np.eye(2, dtype=complex),
     "X": np.array([[0, 1], [1, 0]], dtype=complex),
     "Y": np.array([[0, -1j], [1j, 0]], dtype=complex),
@@ -192,6 +197,7 @@ def test_known_products(a, b, phase, result):
     assert pe.PauliString(a) * pe.PauliString(b) == pe.PauliString(result, phase=phase)
 
 
+@needs_numpy
 def test_product_of_every_two_qubit_pair_matches_the_matrices():
     labels = ["".join(p) for p in itertools.product("IXYZ", repeat=2)]
     for la, lb, pa, pb in itertools.product(labels, labels, range(4), range(4)):
@@ -340,6 +346,7 @@ def bracket_matrix(a, b, n_qubits):
     return np.zeros((2**n_qubits, 2**n_qubits), dtype=complex) if c is None else dense(c, n_qubits)
 
 
+@needs_numpy
 def test_bracket_is_half_the_matrix_commutator_and_antisymmetric():
     n = 2
     for a, b in itertools.product(all_words(n), repeat=2):
@@ -348,6 +355,7 @@ def test_bracket_is_half_the_matrix_commutator_and_antisymmetric():
         assert np.allclose(bracket_matrix(a, b, n), -bracket_matrix(b, a, n))
 
 
+@needs_numpy
 def test_jacobi_identity():
     n = 2
     words = all_words(n)
