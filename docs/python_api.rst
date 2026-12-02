@@ -24,6 +24,10 @@ Pauli strings
 
 .. autoclass:: pauliengine._core.unweighted_pauliString
 
+.. autoclass:: pauliengine._core.SparsePauliStringComplex
+
+.. autoclass:: pauliengine._core.SparsePauliStringSymbolic
+
 Pauli string sums (qubit Hamiltonians)
 --------------------------------------
 
@@ -42,6 +46,10 @@ Pauli string sums (qubit Hamiltonians)
 .. autoclass:: pauliengine._core.PauliStringSumSymbolic
 
 .. autoclass:: pauliengine._core.unweighted_PauliStringSum
+
+.. autoclass:: pauliengine._core.SparsePauliStringSumComplex
+
+.. autoclass:: pauliengine._core.SparsePauliStringSumSymbolic
 
 Pauli cycles
 ------------
@@ -77,7 +85,35 @@ accepts both.
 
 .. autoclass:: pauliengine._core.PauliOrbitSumSymbolic
 
+Symbolic coefficients
+---------------------
+
+A text coefficient such as ``"2*a*b + 3"`` becomes an ``Expression``, a polynomial in
+named symbols. ``dagger()`` and ``conjugate()`` turn a symbol ``a`` into
+``conjugate(a)``; the functions below declare symbols as real (unchanged under
+conjugation) or complex (``a`` and ``conjugate(a)`` independent for ``diff``).
+
+.. autoclass:: pauliengine.Expression
+
+.. autofunction:: pauliengine.set_symbol_real
+
+.. autofunction:: pauliengine.set_symbol_complex
+
+.. autofunction:: pauliengine.is_symbol_real
+
+.. autofunction:: pauliengine.is_symbol_complex
+
 Functions
 ---------
 
+Conversions from other formats are static methods of the factory:
+:meth:`PauliStringSum.from_matrix <pauliengine.pauli_string_sum.PauliStringSumFactory.from_matrix>`
+(Pauli decomposition of a matrix),
+:meth:`PauliStringSum.from_openfermion <pauliengine.pauli_string_sum.PauliStringSumFactory.from_openfermion>`
+and :meth:`PauliString.from_hash <pauliengine.pauli_string.PauliStringFactory.from_hash>`.
+
 .. autofunction:: pauliengine.inner_product
+
+.. autofunction:: pauliengine.set_sparse_threshold
+
+.. autofunction:: pauliengine.get_sparse_threshold

@@ -7,9 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Symmetry-adapted operator bases from arXiv:2604.16701 (Pauli cycles and Pauli
-orbits), arithmetic and inner products between all representations, and the
-Pauli decomposition of matrices.
+## [1.0.0] - 2026-12-02
+
+The first stable release. Highlights:
+
+- Symmetry-adapted operator bases from arXiv:2604.16701: Pauli cycles and Pauli orbits,
+  with products and commutators that never expand into Pauli strings.
+- Arithmetic and inner products between all representations, and the Pauli
+  decomposition of matrices.
+- Sparse Pauli strings and sums for low-weight operators on many qubits, chosen
+  automatically by the factories.
+- PauliEngine's own polynomial coefficients instead of SymEngine: no C++ dependencies,
+  and symbolic arithmetic runs in parallel like the numeric one.
+- `QubitHamiltonian` is called `PauliStringSum` in Python; the old names remain as aliases.
+
+### Upgrading from 0.1.x
+
+Most code runs unchanged. These changes can affect existing code:
+
+- Symbolic coefficients are polynomials only: division by symbols, non-integer or
+  negative powers of symbols and functions such as `sin` raise `ValueError`.
+  `conjugate(a)` is a symbol of its own (see "Conjugation flag" below).
+- `pe.PauliString()` without a coefficient builds an unweighted string;
+  `pe.PauliString("a")` is no longer a symbolic multiple of the identity, use
+  `pe.PauliString("a", {})` for that.
+- For low-weight operators on many qubits the factories return the sparse classes
+  (`SparsePauliStringSumComplex`, ...). Check types with
+  `isinstance(x, pe.PauliStringSum)` / `isinstance(x, pe.PauliString)`, which accept
+  every weighted class, rather than with `type(x)`.
+- `==` never raises and returns a `bool`; `PauliCycleSum` and `PauliOrbitSum` compare by
+  value and are no longer hashable.
+- The commutator of a complex and a symbolic Pauli string is a symbolic `PauliString`
+  instead of a symbolic sum.
+- Invalid input to `PauliCycle` and `PauliOrbit` raises `ValueError`; their `n_qubits`,
+  `p`, `q` and `r` are read-only.
+- C++: the member `data` of `QubitHamiltonian` is gone (use `terms()`, `term(i)`,
+  `size()`); cycles and orbits are templates over the coefficient type; the Python class
+  of the complex orbit sum in `_core` is `PauliOrbitSumComplex`. Source builds no longer
+  use Conan.
 
 ### Removed
 
@@ -59,16 +94,20 @@ Pauli decomposition of matrices.
   a sparse algorithm, such as `to_matrix`, go through `to_dense()`).
   `pe.PauliString` and `pe.PauliStringSum` build them automatically when an operator
   spans at least 256 qubits and its strings are on average at most 1/256 of the span
-  long, so a few heavy strings among many light ones do not make it dense (whatever the form of the input, including existing sums and OpenFermion
-  operators); `pe.set_sparse_threshold` / `pe.get_sparse_threshold` change this. A sparse
-  operand keeps the result of `+`, `-` and scaling sparse with every other operator,
-  including cycles, orbits (expanded into sparse strings) and unweighted ones, unless the
-  other operand has bit vectors and does not fit the rule. Products and commutators
-  (also `square` and `**`) stay sparse while the result fits the rule: its mean weight is
-  at most the sum of the mean weights of the factors, so this is decided before anything
-  is computed (and checked again afterwards), and products that might not fit are formed
-  with bit vectors from the start (the small operands are converted, not the large result). Conversions between
-  the two forms write the flat storage directly and in parallel, without merging again.
+  long, whatever the form of the input (including existing sums and OpenFermion
+  operators). The span is counted in whole 64-bit words, so operators on the same number
+  of words are decided alike, and a few heavy strings among many light ones do not make
+  an operator dense. `pe.set_sparse_threshold` / `pe.get_sparse_threshold` change the rule.
+  A sparse operand keeps the result of `+`, `-` and scaling sparse with every other
+  operator, including cycles, orbits (expanded into sparse strings) and unweighted ones,
+  unless the other operand has bit vectors and does not fit the rule. Products and
+  commutators (also `square` and `**`) stay sparse while the result fits the rule: its
+  mean weight is at most the sum of the mean weights of the factors (one less for a
+  commutator, whose anti-commuting pairs share a qubit). This is decided before anything
+  is computed and checked again afterwards; products that might not fit are formed with
+  bit vectors from the start, converting the small operands instead of the large result.
+  Conversions between the two forms write the flat storage directly and in parallel,
+  without merging again.
   Every Python constructor that takes Pauli strings also takes sparse ones (sums from
   lists in any mix, `PauliCycle(n, base)`, `unweighted_pauliString(s)`,
   `unweighted_PauliStringSum(h)`). Sparse and bit-vector classes have the same methods
@@ -86,9 +125,9 @@ Pauli decomposition of matrices.
   symbolic `Expression` on either side, which gives the symbolic class of the same kind
   (C++: `scaled_by(a, e)`). Unweighted strings and sets become weighted as with a numeric
   scale. Dividing by zero raises `ZeroDivisionError`.
-- `inner_product` between two unweighted strings or sets, and `-unweighted_QubitHamiltonian`
+- `inner_product` between two unweighted strings or sets, and `-unweighted_PauliStringSum`
   (every element times -1, still a set).
-- **`QubitHamiltonian.targeted_commutator` with a Pauli string**: `h.targeted_commutator(x, target)`
+- **`PauliStringSum.targeted_commutator` with a Pauli string**: `h.targeted_commutator(x, target)`
   also takes a single Pauli string `x` (of the same coefficient type) as the other operand.
 - **Symbolic coefficients for Pauli cycles and orbit sums**: `PauliCycleSymbolic`,
   `PauliCycleSumSymbolic` and `PauliOrbitSumSymbolic` next to the complex classes
@@ -107,7 +146,7 @@ Pauli decomposition of matrices.
   now `PauliOrbitSumComplex`.
 - **Unweighted Pauli strings for Lie algebras**: `pe.PauliString` without a coefficient
   (`pe.PauliString("XIZ")`, `phase=1` for `i * P`) stores only the exponent `k` of the
-  phase `i**k` as an exact integer modulo 4. `pe.QubitHamiltonian` of such strings is an
+  phase `i**k` as an exact integer modulo 4. `pe.PauliStringSum` of such strings is an
   ordered set with one phase per element, stable indices and a hash index; it is not a
   linear combination, so `A + A == A`. `commutator` omits the factor 2 for both. A scalar
   or a weighted factor gives a weighted result. Next to any weighted operator (Pauli
@@ -131,12 +170,12 @@ Pauli decomposition of matrices.
     `unify()` rewrites the base to a unique representative of its orbit, computed
     in O(n / 64 + w) for weight `w`.
   - `period()` returns the number of distinct rotations; `rotate(k)`,
-    `rotations()` and `to_qubit_hamiltonian()` expand the cycle.
+    `rotations()` and `to_pauli_string_sum()` expand the cycle.
   - `get_hash()` / `from_hash(hash, coeff=1)`: invertible integer key, identical
     for all rotations.
 - `PauliCycleSum`: a sum of cycles that always merges summands of the same orbit
   and drops zeros; `commutator`, `*`, `targeted_commutator`, `unify()`,
-  `to_qubit_hamiltonian()`, `contains(cycle)` (returns the coefficient), `in` and
+  `to_pauli_string_sum()`, `contains(cycle)` (returns the coefficient), `in` and
   `len`.
 - **Pauli orbits** (permutation-invariant operators): `PauliOrbit(n, p, q, r)` is
   `B_{p,q,r} = (i / N_terms) * sum` of all Pauli strings with `p` X-, `q` Y- and
@@ -145,16 +184,16 @@ Pauli decomposition of matrices.
     labels and never expand the strings; `targeted_commutator` (Corollary 5)
     returns a single structure constant and picks the cheaper of two exact
     routes.
-  - `n_terms()`, `to_qubit_hamiltonian()` (refuses more than 2e7 strings),
+  - `n_terms()`, `to_pauli_string_sum()` (refuses more than 2e7 strings),
     `get_hash()` / `from_hash(hash)`, `PauliOrbit.max_qubits` (170).
 - `PauliOrbitSum(n)`: weighted sum of orbits with `add`, `contains` (returns the
   coefficient), `prune_zeros`, `commutator`, `*`, `targeted_commutator`,
-  `to_qubit_hamiltonian()` and `len`.
+  `to_pauli_string_sum()` and `len`.
 - **Arithmetic between all representations**: `+`, `-`, `*` and `commutator`
-  work for any pair of `PauliString`, `QubitHamiltonian`, `PauliCycle`,
+  work for any pair of `PauliString`, `PauliStringSum`, `PauliCycle`,
   `PauliCycleSum`, `PauliOrbit` and `PauliOrbitSum`. Within the cycle and orbit
   families the result stays a `PauliCycleSum` / `PauliOrbitSum`; other
-  combinations return a `QubitHamiltonian`, symbolic as soon as one operand is
+  combinations return a `PauliStringSum`, symbolic as soon as one operand is
   symbolic. In C++ these are overloaded operators and the free function
   `commutator(a, b)` (`Arithmetic.h`).
 - Cycles and orbits can be scaled by an `int` or `float` on either side. A
@@ -166,12 +205,12 @@ Pauli decomposition of matrices.
   orthonormal, `Tr(a^dagger b) / 2^n` (Corollary 1, Lemma 1), for every pair of
   representations. Orbits are never expanded, so inner products with very large
   orbits are cheap.
-- **Pauli decomposition**: `QubitHamiltonian.from_matrix(matrix, threshold=0.0)`
+- **Pauli decomposition**: `PauliStringSum.from_matrix(matrix, threshold=0.0)`
   turns any `2^n x 2^n` matrix (numpy array or list of rows) into a
-  `QubitHamiltonianComplex` in O(4^n n), following Georges et al., New J. Phys.
+  `PauliStringSumComplex` in O(4^n n), following Georges et al., New J. Phys.
   (2025). It is the inverse of `to_matrix(ignore_unused_qubits=False)`; in C++
   `pauli_decomposition` (`PauliDecomposition.h`).
-- `targeted_commutator(other, target)` for `PauliString` and `QubitHamiltonian`:
+- `targeted_commutator(other, target)` for `PauliString` and `PauliStringSum`:
   the coefficient of one target Pauli string in the commutator; for Hamiltonians
   as a hash join instead of the full O(|A| |B|) pair scan.
 - Documentation: Sphinx site under `docs/` (user guide, Python and C++
@@ -208,7 +247,7 @@ Pauli decomposition of matrices.
   `PauliString ==` returns a `bool` instead of an `int`, and any other type compares unequal.
   `PauliCycleSum` and `PauliOrbitSum` compare by value instead of by identity and are no
   longer hashable.
-- `numpy_scalar * unweighted_QubitHamiltonian` gives a `QubitHamiltonian` instead of a numpy array.
+- `numpy_scalar * unweighted_PauliStringSum` gives a `PauliStringSum` instead of a numpy array.
 - `PauliOrbit.targeted_commutator` checks the Y column of the overlap table before its
   innermost loop, so heavy targets cost O(n^6) instead of O(n^7).
 - **Symbolic coefficients are polynomials only.** Division by symbols, non-integer or
@@ -217,7 +256,6 @@ Pauli decomposition of matrices.
   `diff` know about (see "Conjugation flag"); SymEngine kept an unevaluated function.
 - Symbolic zero tests and comparisons need no expansion any more: polynomials are
   canonical, so equal coefficients are equal term by term.
-
 - `pe.PauliString()`, `pe.PauliString("a")` and other calls without a coefficient no longer
   give a zero string or a symbolic multiple of the identity, see the Pauli strings above.
   Use `pe.PauliString("a", {})` for the latter.
@@ -362,6 +400,7 @@ Starting point of this changelog; the release on PyPI at the time it was created
 
 - Deployment workflow for publishing to PyPI.
 
-[Unreleased]: https://github.com/tequilahub/pauliengine/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/tequilahub/pauliengine/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/tequilahub/pauliengine/compare/v0.1.4...v1.0.0
 [0.1.4]: https://github.com/tequilahub/pauliengine/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/tequilahub/pauliengine/compare/v0.1.2...v0.1.3

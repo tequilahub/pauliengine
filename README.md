@@ -13,13 +13,15 @@ Hamiltonians), and the symmetry-adapted Pauli cycles and Pauli orbits.
 Coefficients are complex numbers or polynomials in named parameters. There are
 no C++ dependencies.
 
+- Documentation: [tequilahub.github.io/pauliengine](https://tequilahub.github.io/pauliengine/)
 - Algorithms: [arXiv:2601.02233](https://arxiv.org/abs/2601.02233)
 - Pauli cycles and orbits: [arXiv:2604.16701](https://arxiv.org/abs/2604.16701)
 
-> **Naming.** In Python a sum of Pauli strings is a `PauliStringSum`. The old
-> names (`QubitHamiltonian`, `QubitHamiltonianComplex`, `to_qubit_hamiltonian()`,
-> ...) remain as aliases, so existing code keeps working. In C++ the class is
-> still `QubitHamiltonian<Coeff>`.
+> **Version 1.0.** In Python a sum of Pauli strings is now a `PauliStringSum`. The
+> old names (`QubitHamiltonian`, `QubitHamiltonianComplex`, `to_qubit_hamiltonian()`,
+> ...) remain as aliases, so existing code keeps working; in C++ the class is still
+> `QubitHamiltonian<Coeff>`. See [CHANGELOG.md](CHANGELOG.md) for everything that is
+> new and for the few changes that can affect code written for 0.1.x.
 
 ---
 
@@ -347,9 +349,10 @@ p.inner_product(p)                                          # 0.25
 
 Strings with bit vectors take words up to their highest qubit, so a term of
 weight 2 on qubit 4000 takes 126 words. When an operator spans at least 256
-qubits and **every** string has weight at most 1/256 of that span, the factories
-store only the non-identity sites instead. From there on products and
-commutators cost the same for any number of qubits.
+qubits (highest qubit + 1, counted in whole 64-bit words) and its strings have
+on average at most 1/256 of that span as weight, the factories store only the
+non-identity sites instead. From there on products and commutators cost the
+same for any number of qubits.
 
 ```python
 chain = pe.PauliStringSum([(1.0, {j: "Z", j + 1: "Z"}) for j in range(4095)])
@@ -467,18 +470,21 @@ pytest tests/
 
 ---
 
-
 ## Citation
 
 If you use PauliEngine in academic work, please cite
-[arXiv:2601.02233](https://arxiv.org/abs/2601.02233). For work involving the arithmetic of Pauli cycles or Pauli orbits, please additionally cite [arXiv:2604.16701](https://arxiv.org/abs/2604.16701).
+[arXiv:2601.02233](https://arxiv.org/abs/2601.02233). For work involving the
+arithmetic of Pauli cycles or Pauli orbits, please additionally cite
+[arXiv:2604.16701](https://arxiv.org/abs/2604.16701).
 
-We encourage the reuse and further development of PauliEngine's algorithms and computational techniques in your own code, such as
-the prefix-partitioned product of Pauli string sums, the targeted commutator coefficients, the symmetry-adapted arithmetic, or the specialized sparse and symbolic kernels. If your work builds on any of these contributions, we would appreciate an acknowledgment of PauliEngine and a citation of the relevant papers,  even if you do not use the package itself.
+We encourage the reuse and further development of PauliEngine's algorithms and
+computational techniques in your own code, such as the prefix-partitioned product
+of Pauli string sums, the targeted commutator coefficients, the symmetry-adapted
+arithmetic, or the specialized sparse and symbolic routines. If your work builds on
+any of these contributions, we would appreciate an acknowledgment of PauliEngine
+and a citation of the relevant papers, even if you do not use the package itself.
 
 Thank you for supporting our work!
-
-
 
 ---
 

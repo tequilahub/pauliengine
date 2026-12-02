@@ -1,12 +1,13 @@
 C++ API
 =======
 
-The library is header-only under ``include/pauliengine/``. ``PauliString`` and
-``QubitHamiltonian`` (in Python ``PauliStringSum``) are templates over the coefficient type
-(``std::complex<double>`` or the polynomial ``pauliengine::symbolic::Expression``
-from ``Polynomial.h``); the cycle and orbit
-classes use ``std::complex<double>``. Operations exposed in Python are
-available in C++ under the same name, with these exceptions:
+The library is header-only under ``include/pauliengine/`` and needs nothing but a
+C++20 compiler; OpenMP is optional (compile with ``-DPAULIENGINE_HAS_OPENMP`` and your
+compiler's OpenMP flag). ``PauliString``, ``QubitHamiltonian`` (in Python
+``PauliStringSum``), the sparse classes, ``PauliCycle``, ``PauliCycleSum`` and
+``PauliOrbitSum`` are templates over the coefficient type: ``std::complex<double>`` or
+the polynomial ``pauliengine::symbolic::Expression`` from ``Polynomial.h``. Operations
+exposed in Python are available in C++ under the same name, with these exceptions:
 
 - ``PauliStringSum.from_matrix`` is the free function ``pauli_decomposition``
   (``PauliDecomposition.h``).
@@ -15,6 +16,10 @@ available in C++ under the same name, with these exceptions:
   ``inner_product(a, b)`` and ``commutator(a, b)`` (``Arithmetic.h``).
 - ``subs`` is ``substitute`` and ``PauliString.get_pauli_at_index`` is
   ``get_pauli_from_index``.
+- The factories (``pe.PauliString``, ``pe.PauliStringSum``, ...) and
+  ``set_sparse_threshold`` exist in Python only: in C++ you choose the class, for
+  example ``SparsePauliStringSum<C>`` for low-weight operators on many qubits, and
+  convert with ``to_dense()`` or the constructor from a ``QubitHamiltonian``.
 
 Pauli strings
 -------------
@@ -39,6 +44,27 @@ Qubit Hamiltonians
    :undoc-members:
 
 .. doxygenclass:: unweighted_QubitHamiltonian
+   :members:
+   :undoc-members:
+
+Sparse Pauli strings and sums
+-----------------------------
+
+For low-weight operators on many qubits: only the non-identity sites are stored, so
+products and commutators cost O(weight) per pair instead of O(n / 64).
+
+.. doxygenclass:: SparsePauliString
+   :members:
+   :undoc-members:
+
+.. doxygenclass:: SparsePauliStringSum
+   :members:
+   :undoc-members:
+
+Symbolic coefficients
+---------------------
+
+.. doxygenclass:: pauliengine::symbolic::Expression
    :members:
    :undoc-members:
 

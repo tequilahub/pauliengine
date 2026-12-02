@@ -44,6 +44,7 @@ extensions = [
 ]
 
 exclude_patterns = ["_build"]
+
 autodoc_default_options = {
     "members": True,
     "undoc-members": True,
@@ -83,3 +84,33 @@ try:
 except ImportError:
     html_theme = "alabaster"
 html_title = f"PauliEngine {release}"
+
+# Logos from the PauliEngine logo kit. The sidebar is narrower than 270 px, where the
+# Pauli letters in the mark would be too small to read, so it shows the adaptive
+# lockup (letters only when there is room); the favicon follows the browser's dark mode.
+html_static_path = ["_static"]
+html_favicon = "_static/favicon.svg"
+if html_theme == "furo":
+    html_theme_options = {
+        "light_logo": "pauliengine-lockup-adaptive-color.svg",
+        "dark_logo": "pauliengine-lockup-adaptive-reverse.svg",
+        "sidebar_hide_name": True,     # the lockup already reads "PauliEngine"
+    }
+else:
+    html_logo = "_static/pauliengine-lockup-adaptive-color.svg"
+
+
+# Arithmetic.h has several operator templates that differ only in their requires
+# clause, which Sphinx's C++ domain does not compare, so it reports them as duplicate
+# declarations. They are not; this drops exactly that message (Sphinx gives it no
+# warning type that suppress_warnings could name).
+class _NotDuplicateOverloads:
+    def filter(self, record) -> bool:
+        return "Duplicate C++ declaration" not in record.getMessage()
+
+
+def setup(app):
+    import logging
+
+    for name in ("sphinx.sphinx.domains.cpp", "sphinx.sphinx.domains.cpp._symbol"):
+        logging.getLogger(name).addFilter(_NotDuplicateOverloads())

@@ -23,14 +23,18 @@ and CMake 3.20+. There are no C++ libraries to install beforehand:
 
 Use ``pip install -e .`` for an editable development install.
 
+NumPy and OpenFermion are optional; they are only needed for the functions that take
+or return their objects (``to_matrix``, ``from_matrix``, ``to_openfermion``, ...).
+
 Building this documentation
 ---------------------------
 
-With PauliEngine installed, from the repository root:
+The documentation is published at https://tequilahub.github.io/pauliengine/. To
+build it locally, from the repository root:
 
 .. code-block:: bash
 
-   pip install sphinx breathe furo
+   pip install . --group docs        # PauliEngine plus sphinx, breathe and furo
    sphinx-build -b html docs docs/_build/html
 
 The C++ reference additionally needs `Doxygen <https://www.doxygen.nl>`_ on

@@ -1,13 +1,28 @@
 PauliEngine
 ===========
 
-**Fast arithmetic for quantum operators.** A C++ core with a nanobind Python
-frontend for Pauli strings, qubit Hamiltonians and symmetry-adapted operator
-bases (Pauli cycles and Pauli orbits). Coefficients can be numeric
-(``std::complex<double>``) or symbolic (polynomials in named parameters).
+.. image:: logo/pauliengine-lockup-paulis-color.svg
+   :alt: PauliEngine
+   :width: 420px
+   :align: center
+   :class: only-light
+
+.. image:: logo/pauliengine-lockup-paulis-reverse.svg
+   :alt: PauliEngine
+   :width: 420px
+   :align: center
+   :class: only-dark
+
+**Fast arithmetic for quantum operators.** A header-only C++20 library with a
+nanobind Python frontend for Pauli strings, sums of Pauli strings (qubit
+Hamiltonians) and symmetry-adapted operator bases (Pauli cycles and Pauli orbits).
+Coefficients can be numeric (``std::complex<double>``) or symbolic (polynomials in
+named parameters). There are no C++ dependencies.
 
 - Products, commutators and targeted commutators in the binary symplectic
   representation, also directly in the cycle and orbit bases.
+- Low-weight operators on many qubits are stored sparse automatically, so their
+  cost does not grow with the number of qubits.
 - Arithmetic and Hilbert-Schmidt inner products between all representations.
 - Pauli decomposition of arbitrary :math:`2^n \times 2^n` matrices.
 

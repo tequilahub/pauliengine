@@ -332,7 +332,9 @@ class TestFactory:
         assert isinstance(pe.PauliString(1.0, {600: "X", 1: "Z"}), SPC)          # weight 2 on 601 qubits
         assert isinstance(pe.PauliString(1.0, {300: "X", 1: "Z"}), _core.PauliStringComplex)   # 301 qubits
         assert isinstance(pe.PauliString(1.0, {1023: "X", 1: "Z", 2: "Y", 3: "X"}), SPC)     # weight 4 on 1024
-        assert isinstance(pe.PauliString(1.0, {1000: "X", 1: "Z", 2: "Y", 3: "X"}), _core.PauliStringComplex)
+        # the span counts in whole words: 1001 qubits take 1024 bits like 1024 qubits do
+        assert isinstance(pe.PauliString(1.0, {1000: "X", 1: "Z", 2: "Y", 3: "X"}), SPC)
+        assert isinstance(pe.PauliString(1.0, {900: "X", 1: "Z", 2: "Y", 3: "X"}), _core.PauliStringComplex)   # 960 bits
         assert pe.PauliString(1.0, {2000: "X"}) == _core.PauliStringComplex(1.0, {2000: "X"})
 
     def test_hamiltonians(self):
@@ -353,9 +355,24 @@ class TestFactory:
         h = pe.PauliStringSum(chain + [heavy])                            # mean weight 2.25 <= 7.8
         assert isinstance(h, SQC) and h.fits_sparse()
         assert_same(h, dense_qh(chain + [heavy]))
-        heavier = [(0.1, {q: "X" for q in range(k, k + 20)}) for k in range(1000)]   # weight 20 each
-        assert isinstance(pe.PauliStringSum(chain + heavier), _core.PauliStringSumComplex)   # mean 8 > 7.8
+        # span 2001 counts as 2048 (whole words): mean weight up to 8
+        heavier = [(0.1, {q: "X" for q in range(k, k + 20)}) for k in range(1100)]   # weight 20 each
+        assert isinstance(pe.PauliStringSum(chain + heavier), _core.PauliStringSumComplex)   # mean 8.4 > 8
         assert isinstance(pe.PauliStringSum(chain + heavier[:900]), SQC)                 # mean 7.6
+
+    def test_commutator_bound_one_site_lower(self):
+        # weight 4 on 1900 qubits (1920 bits, limit 7.5): a product may weigh 8 and is
+        # formed with bit vectors, but each anti-commuting pair shares a qubit, so the
+        # commutator weighs at most 7 and stays sparse
+        rng = random.Random(3)
+        a, b = ([(rng.uniform(-1, 1), {q: rng.choice("XYZ") for q in rng.sample(range(1900), 4)}) for _ in range(300)]
+                for _ in range(2))
+        ha, hb = pe.PauliStringSum(a), pe.PauliStringSum(b)
+        assert isinstance(ha, SQC) and isinstance(hb, SQC)
+        assert isinstance(ha * hb, _core.PauliStringSumComplex)
+        c = ha.commutator(hb)
+        assert isinstance(c, SQC)
+        assert_same(c, ha.to_dense().commutator(hb.to_dense()))
 
     def test_result_checked_again_after_product(self):
         # the factors fit on average, but only the heavy string survives the commutator

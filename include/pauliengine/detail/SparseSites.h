@@ -5,6 +5,7 @@
 /// instead of on the highest qubit they act on.
 
 #include <algorithm>
+#include <cmath>
 #include <bit>
 #include <complex>
 #include <cstddef>
@@ -194,10 +195,15 @@ inline SparseThreshold& sparse_threshold() {
         return threshold;
 }
 
+/// The span rounded up to whole 64-bit words, as the bit vectors store it. The
+/// density is measured against it, so operators on the same number of words land
+/// on the same side of the rule whether or not a string reaches the last qubit.
+inline double word_span(double span) { return 64.0 * std::ceil(span / 64.0); }
+
 /// Whether an operator should be built sparse.
 inline bool sparse_enters(double span, double mean_weight) {
         const SparseThreshold& t = sparse_threshold();
-        return span > 0 && span >= t.min_qubits && mean_weight <= t.max_density * span;
+        return span > 0 && span >= t.min_qubits && mean_weight <= t.max_density * word_span(span);
 }
 
 /// Whether a sparse result should stay sparse (the rule, relaxed by kLeaveFactor;
@@ -206,7 +212,7 @@ inline bool sparse_stays(double span, double mean_weight) {
         const SparseThreshold& t = sparse_threshold();
         if (mean_weight == 0) return true;
         return span >= t.min_qubits / SparseThreshold::kLeaveFactor
-            && mean_weight <= SparseThreshold::kLeaveFactor * t.max_density * span;
+            && mean_weight <= SparseThreshold::kLeaveFactor * t.max_density * word_span(span);
 }
 
 /// scale * i^k * a * b for either coefficient type.

@@ -9,14 +9,16 @@ non-identity sites, so their cost grows with the weight instead.
 
 The factories pick the sparse classes when the operator spans at least
 ``min_qubits`` qubits (highest qubit index + 1) and its strings weigh on average at
-most ``max_density`` times that span. The sparse classes keep the sites of all
+most ``max_density`` times that span, counted in whole 64-bit words as the bit
+vectors store it (a span of 1001 counts as 1024). The sparse classes keep the sites of all
 strings one after another, so a few heavy strings among many light ones cost only
 themselves and do not make the whole operator dense. Only the content decides, not the form of the input
 (tuples, strings with bit vectors or sparse ones, an existing sum). Sums,
 differences and scaling keep a sparse operand sparse. Products and commutators make
 strings heavier: they stay sparse while the result fits the rule (its mean weight
-is at most the sum of the mean weights of the factors, checked before and again
-after the product) and are formed with bit vectors otherwise.
+is at most the sum of the mean weights of the factors, one less for a commutator,
+whose anti-commuting pairs share a qubit; checked before and again after the
+product) and are formed with bit vectors otherwise.
 """
 
 from __future__ import annotations

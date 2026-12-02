@@ -372,17 +372,21 @@ bool fits_sparse(const T& x) {
         const Extent e = extent(x, pauliengine_detail::sparse_threshold().max_density * span_bound(x));
         return !e.capped && pauliengine_detail::sparse_stays(e.span, e.mean());
 }
+// `shared` sites are known to cancel: a commutator keeps only anti-commuting pairs,
+// which share at least one qubit, so each of its strings is one site lighter than
+// the sum of the weights of its factors.
 template <typename A, typename B>
-bool product_fits_sparse(const A& a, const B& b) {
+bool product_fits_sparse(const A& a, const B& b, double shared = 0) {
         // the product does not fit if its mean weight bound exceeds max_density times
         // the largest possible span, so neither factor's scan needs to go on beyond that
-        const double cap = pauliengine_detail::sparse_threshold().max_density * std::max(span_bound(a), span_bound(b));
+        const double cap = pauliengine_detail::sparse_threshold().max_density
+                * pauliengine_detail::word_span(std::max(span_bound(a), span_bound(b))) + shared;
         const Extent ea = extent(a, cap);
         if (ea.capped) return false;
         const Extent eb = extent(b, cap - ea.mean());
         if (eb.capped) return false;
         const double span = std::max(ea.span, eb.span);   // no string is heavier than the span
-        return pauliengine_detail::sparse_stays(span, std::min(ea.mean() + eb.mean(), span));
+        return pauliengine_detail::sparse_stays(span, std::clamp(ea.mean() + eb.mean() - shared, 0.0, span));
 }
 
 // (span, weight) of a Pauli string given as text the way the factories take
@@ -493,8 +497,8 @@ static nb::object terms_info(nb::handle terms) {
 // A product-like op (*, commutator, square) of two sparse operands: sparse if the
 // result surely fits the sparse representation, else with bit vectors from the start.
 template <typename A, typename B, typename Op>
-nb::object sparse_product(const A& a, const B& b, Op op) {
-        if (!product_fits_sparse(a, b)) return nb::cast(op(a.to_dense(), b.to_dense()));
+nb::object sparse_product(const A& a, const B& b, Op op, double shared = 0) {
+        if (!product_fits_sparse(a, b, shared)) return nb::cast(op(a.to_dense(), b.to_dense()));
         return nb::object(finish(op(a, b)));
 }
 
@@ -527,10 +531,10 @@ inline constexpr bool is_dense_string_family = pauliengine_detail::is_pauli_stri
 // operations do not switch back and forth. A sparse result that no longer fits the
 // representation is converted (see finish).
 template <bool Product, typename A, typename B, typename Op>
-auto mixed(const A& a, const B& b, Op op) {
+auto mixed(const A& a, const B& b, Op op, double shared = 0) {
         using namespace pauliengine_detail;
         const auto stays = [&](const auto& sparse, const auto& dense) {
-                return Product ? product_fits_sparse(sparse, dense) : fits_sparse(dense);
+                return Product ? product_fits_sparse(sparse, dense, shared) : fits_sparse(dense);
         };
         if constexpr (is_sparse<A> && is_dense_string_family<B>) {
                 if (!stays(a, b)) return nb::cast(op(a.to_dense(), b));
@@ -539,7 +543,7 @@ auto mixed(const A& a, const B& b, Op op) {
                 if (!stays(b, a)) return nb::cast(op(a, b.to_dense()));
                 return nb::object(finish(op(a, b)));
         } else if constexpr (Product && is_sparse<A> && is_sparse<B>) {
-                return sparse_product(a, b, op);
+                return sparse_product(a, b, op, shared);
         } else {
                 return finish(op(a, b));
         }
@@ -562,7 +566,7 @@ void bind_arithmetic(Cls& cls, TypeList<Bs...>) {
                                 "Product with another operator; a PauliStringSum unless both are in the same family.");
                 }
                 if constexpr (!own_commutator<A, B>) {
-                        cls.def("commutator", [](const A& a, const B& b) { return mixed<true>(a, b, [](const auto& x, const auto& y) { return commutator(x, y); }); }, nb::arg("other"),
+                        cls.def("commutator", [](const A& a, const B& b) { return mixed<true>(a, b, [](const auto& x, const auto& y) { return commutator(x, y); }, 1.0); }, nb::arg("other"),
                                 "Commutator [self, other] with another operator; a PauliStringSum unless both are in "
                                 "the same family.");
                 }
@@ -776,7 +780,7 @@ auto bind_sparse_string(nb::module_& m, const char* name, const char* doc) {
                         "Product with the phase of the Pauli algebra; with bit vectors if it no longer fits the sparse "
                         "representation.")
                 .def("commutator", [](const S& a, const S& b) {
-                                return sparse_product(a, b, [](const auto& x, const auto& y) { return x.commutator(y); });
+                                return sparse_product(a, b, [](const auto& x, const auto& y) { return x.commutator(y); }, 1.0);
                         }, nb::arg("other"),
                         "Commutator [self, other]: 2 * self * other if they anti-commute, else the zero string; with "
                         "bit vectors if it no longer fits the sparse representation.")
@@ -855,7 +859,7 @@ auto bind_sparse_hamiltonian(nb::module_& m, const char* name, const char* doc) 
                         "Whether the operator still fits the sparse representation; results of arithmetic that do "
                         "not are returned with bit vectors.")
                 .def("commutator", [](const H& a, const H& b) {
-                                return sparse_product(a, b, [](const auto& x, const auto& y) { return x.commutator(y); });
+                                return sparse_product(a, b, [](const auto& x, const auto& y) { return x.commutator(y); }, 1.0);
                         }, nb::arg("other"),
                         "Commutator [self, other]; only pairs sharing a qubit are visited when they are few.")
                 .def("targeted_commutator", [](const H& a, const H& b, const S& t) { return a.targeted_commutator(b, t); },

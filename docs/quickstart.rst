@@ -77,8 +77,14 @@ a list of generators:
        if len(basis) == size:
            break
 
-Hamiltonians
-------------
+Pauli string sums
+-----------------
+
+A ``PauliStringSum`` (called ``QubitHamiltonian`` before 1.0; the old name still
+works) is a linear combination of Pauli strings. The factory takes a list of Pauli
+strings or of ``(coefficient, operators)`` pairs, and the content decides the class:
+numeric or symbolic, with bit vectors or sparse (see below).
+``isinstance(x, pe.PauliStringSum)`` is true for all of them.
 
 .. code-block:: python
 
@@ -153,8 +159,49 @@ The input may be a numpy array or a list of rows; it is not modified. Terms with
 Symbolic coefficients
 ---------------------
 
+A text coefficient such as ``"a"``, ``"2*a*b + 3"`` or ``"(1 + 2*I)*c"`` is a
+polynomial in named symbols (``pe.Expression``). Polynomials are canonical, so
+``"a - a"`` is zero; division is only possible by numbers.
+
 .. code-block:: python
 
-   H = pe.PauliStringSum([("a", {0: "X"}), ("b", {1: "Z"})])
-   dH = H.diff("a")              # symbolic derivative
-   H2 = H.subs({"a": 2.0})       # substitute and evaluate
+   H = pe.PauliStringSum([("a", {0: "X"}), ("a*b", {1: "Z"})])
+   H.diff("a")                         # derivative of every coefficient
+   H.subs({"a": 2.0, "b": 0.5})        # numbers for symbols
+   H.subs({"a": "x + 1"})              # polynomials for symbols, as text or Expression
+   pe.Expression("a**2 - b/4").diff("a")   # 2*a
+
+``dagger()`` and ``conjugate()`` turn a symbol ``z`` into ``conjugate(z)``, and
+``subs`` puts in the conjugated value there, so the result is right whether the value
+is real or complex. ``pe.set_symbol_real("theta")`` keeps ``theta`` unchanged under
+conjugation, ``pe.set_symbol_complex("z")`` makes ``z`` and ``conjugate(z)``
+independent for ``diff``:
+
+.. code-block:: python
+
+   D = pe.PauliStringSum([("z", {0: "X"})]).dagger()   # conjugate(z) : X(0)
+   D.subs({"z": 1 + 2j})                                # (1 - 2*I) : X(0)
+
+Many qubits: sparse operators
+-----------------------------
+
+Strings with bit vectors take words up to their highest qubit. When an operator spans
+at least 256 qubits and its strings have on average at most 1/256 of that span as
+weight, the factories store only the non-identity sites instead
+(``SparsePauliStringSumComplex`` and friends). They have the same methods, compare
+equal to the dense classes and combine with every other representation; products that
+would become too heavy are formed with bit vectors.
+
+.. code-block:: python
+
+   chain = pe.PauliStringSum([(1.0, {j: "Z", j + 1: "Z"}) for j in range(4095)])
+   type(chain).__name__                  # 'SparsePauliStringSumComplex'
+   chain.to_dense()                      # the same operator with bit vectors
+   pe.get_sparse_threshold()             # {'min_qubits': 256.0, 'max_density': 0.00390625}
+
+OpenFermion
+-----------
+
+With OpenFermion installed, ``pe.PauliStringSum(qubit_operator)`` (or
+``pe.from_openfermion``) reads a ``QubitOperator`` and
+``pe.PauliStringSum.to_openfermion(H)`` writes one.
