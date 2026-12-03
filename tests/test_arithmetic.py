@@ -104,8 +104,10 @@ class TestSymbolic:
         b = ops[other]
         for got, expected in ((OPS[op](sym, b), OPS[op](num, b)), (OPS[op](b, sym), OPS[op](b, num))):
             assert isinstance(got, _core.PauliStringSumSymbolic)
-            values = self.as_numeric(got.subs({"a": 2.0}))
-            ref = {tuple(sorted(o.items())): complex(c) for c, o in to_qh(expected).to_dictionary()}
+            # terms that cancel to a rounding residue count as zero on either side
+            values = {k: v for k, v in self.as_numeric(got.subs({"a": 2.0})).items() if abs(v) > 1e-12}
+            ref = {tuple(sorted(o.items())): complex(c) for c, o in to_qh(expected).to_dictionary()
+                   if abs(complex(c)) > 1e-12}
             assert values.keys() == ref.keys()
             for k in ref:
                 assert values[k] == pytest.approx(ref[k], abs=1e-12)

@@ -1215,6 +1215,19 @@ def _large_sum_output(threads):
                           check=True).stdout
 
 
+def assert_terms_match(got, expected, tol=1e-12):
+    """got and expected ({operator hash: coefficient}) are the same operator up to
+    rounding: terms below tol count as zero on either side (a cancelled term can leave a
+    residue of order 1e-16, depending on the summation order and on fused multiply-adds),
+    and the others agree to tol. Reports a few differences instead of both dicts, whose
+    full comparison pytest would take very long to print."""
+    got = {k: v for k, v in got.items() if abs(v) > tol}
+    expected = {k: v for k, v in expected.items() if abs(v) > tol}
+    bad = [(k, got.get(k, 0), expected.get(k, 0)) for k in got.keys() | expected.keys()
+           if abs(got.get(k, 0) - expected.get(k, 0)) > tol]
+    assert not bad, f"{len(bad)} of {len(expected)} terms differ, e.g. (hash, got, expected): {bad[:3]}"
+
+
 class TestParallelCompaction:
     def test_result_is_bitwise_independent_of_thread_count(self):
         serial = _large_sum_output(1)
@@ -1251,8 +1264,7 @@ class TestParallelCompaction:
                 expected[key] = expected.get(key, 0) + complex(term.get_coeff())
 
         got = {t.get_hash(): complex(t.get_coeff()) for t in result.to_list()}
-        assert got.keys() == {k for k, v in expected.items() if v != 0}
-        assert all(abs(got[k] - expected[k]) < 1e-12 for k in got)
+        assert_terms_match(got, expected)
 
     @pytest.mark.parametrize("count", [3, 40, 150])
     def test_mixed_lengths_and_identity_products_match_term_by_term_sum(self, count):
@@ -1282,9 +1294,7 @@ class TestParallelCompaction:
 
         for result, pair_term in ((a * b, lambda p, q: p * q), (a.commutator(b), lambda p, q: p.commutator(q))):
             got = {t.get_hash(): complex(t.get_coeff()) for t in result.to_list()}
-            expected = summed(pair_term)
-            assert got.keys() == expected.keys()
-            assert all(abs(got[k] - expected[k]) < 1e-12 for k in got)
+            assert_terms_match(got, summed(pair_term))
 
     def test_many_terms_on_few_operators_keep_their_exact_sum(self):
         # Long runs of equal keys walk through every byte of the radix sort.
