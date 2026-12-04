@@ -14,7 +14,7 @@ Coefficients are complex numbers or polynomials in named parameters. There are
 no C++ dependencies.
 
 - Documentation: [tequilahub.github.io/pauliengine](https://tequilahub.github.io/pauliengine/)
-- Algorithms: [arXiv:2601.02233](https://arxiv.org/abs/2601.02233)
+- Algorithms: [arXiv:2601.02233](https://arxiv.org/abs/2601.02233v2)
 - Pauli cycles and orbits: [arXiv:2604.16701](https://arxiv.org/abs/2604.16701)
 
 > **Version 1.0.** In Python a sum of Pauli strings is now a `PauliStringSum`. The
